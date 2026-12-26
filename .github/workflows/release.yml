@@ -11,14 +11,12 @@ permissions:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            arch: x86_64
-          - os: ubuntu-24.04-arm
-            arch: aarch64
-          - os: macos-latest
-            arch: arm64
+        os:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+          - macos-latest
         variant:
           - name: full
             suffix: ""
@@ -32,6 +30,13 @@ jobs:
             suffix: "-omp"
             sleef: "OFF"
             omp: "ON"
+        include:
+          - os: ubuntu-latest
+            arch: x86_64
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+          - os: macos-latest
+            arch: arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -64,9 +69,7 @@ jobs:
         run: brew install libomp
 
       # 预先配置 CMake，把 variant 的开关写入缓存，并校验特性是否真的被找到。
-      # 注意：此步骤依赖 Makefile 复用已存在的 build/ 目录（CMake 会保留缓存中的
-      # LUAJAVA_ENABLE_SLEEF / LUAJAVA_ENABLE_OPENMP）。若 Makefile 每次清空 build/，
-      # 需要改为通过 CMAKE_ARGS 之类的环境变量把选项传进 make release。
+      # macOS 上 libomp 需要同时指定 OpenMP_C_LIB_NAMES=omp 才能被 FindOpenMP 识别。
       - name: Configure CMake
         run: |
           set -euo pipefail
@@ -76,6 +79,7 @@ jobs:
               -DLUAJAVA_ENABLE_SLEEF=${{ matrix.variant.sleef }} \
               -DLUAJAVA_ENABLE_OPENMP=${{ matrix.variant.omp }} \
               -DOpenMP_C_FLAGS="-Xpreprocessor -fopenmp -I${LIBOMP_PREFIX}/include" \
+              -DOpenMP_C_LIB_NAMES="omp" \
               -DOpenMP_omp_LIBRARY="${LIBOMP_PREFIX}/lib/libomp.dylib" \
               2>&1 | tee cmake-configure.log
           else
@@ -107,7 +111,6 @@ jobs:
 
       - name: Create Release Archive
         run: |
-          # 获取版本号
           VERSION=$(grep '^PROJECT_VERSION' version.properties | cut -d'=' -f2 | tr -d ' ')
           if [ -z "$VERSION" ]; then
             VERSION=${GITHUB_REF_NAME#v}
