@@ -235,12 +235,59 @@ static void fill_task_args(lua_State* L, JNIEnv* env, int firstIdx, int argCount
     (*env)->DeleteLocalRef(env, agentCls);
 }
 
+// 末尾可选选项表 {timeout=毫秒}：命中时返回 1 并写入 timeout_ms。
+// table 不能作为异步方法参数，因此末尾 table 一律按选项处理。
+static int task_option_timeout(lua_State* L, int idx, long* timeout_ms) {
+    if (!lua_istable(L, idx)) return 0;
+    lua_getfield(L, idx, "timeout");
+    int has = !lua_isnil(L, -1);
+    if (has) *timeout_ms = (long)luaL_checkinteger(L, -1);
+    lua_pop(L, 1);
+    return has;
+}
+
+// 提交任务：未指定 timeout 时沿用 submitTask（默认 300 秒）；
+// 指定后走 submitTaskFuture(task, timeout, MILLISECONDS)，0 表示不超时。
+static void submit_agent_task(JNIEnv* env, jobject task, int has_timeout, long timeout_ms) {
+    jclass agentCls = (*env)->FindClass(env, "com/luajava/LuaAgent");
+    if (!agentCls) return;
+
+    if (has_timeout) {
+        jclass unitCls = (*env)->FindClass(env, "java/util/concurrent/TimeUnit");
+        jfieldID msField = unitCls
+            ? (*env)->GetStaticFieldID(env, unitCls, "MILLISECONDS", "Ljava/util/concurrent/TimeUnit;")
+            : NULL;
+        jobject unit = msField ? (*env)->GetStaticObjectField(env, unitCls, msField) : NULL;
+        jmethodID mid = (*env)->GetStaticMethodID(env, agentCls, "submitTaskFuture",
+            "(Lcom/luajava/AgentTask;JLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/Future;");
+        if (mid && unit) {
+            jobject future = (*env)->CallStaticObjectMethod(env, agentCls, mid,
+                                                            task, (jlong)timeout_ms, unit);
+            if (future) (*env)->DeleteLocalRef(env, future);
+        }
+        if (unit) (*env)->DeleteLocalRef(env, unit);
+        if (unitCls) (*env)->DeleteLocalRef(env, unitCls);
+    } else {
+        jmethodID mid = (*env)->GetStaticMethodID(env, agentCls, "submitTask",
+                                                  "(Lcom/luajava/AgentTask;)V");
+        if (mid) (*env)->CallStaticVoidMethod(env, agentCls, mid, task);
+    }
+    (*env)->DeleteLocalRef(env, agentCls);
+}
+
 int java_runAsync(lua_State* L) {
     int pid = (int)luaL_checkinteger(L, 1);
     const char* cls = luaL_checkstring(L, 2);
     const char* mtd = luaL_checkstring(L, 3);
 
-    int argCount = lua_gettop(L) - 3;
+    int top = lua_gettop(L);
+    long timeout_ms = 0;
+    int has_timeout = 0;
+    if (top >= 4 && lua_istable(L, top)) {
+        has_timeout = task_option_timeout(L, top, &timeout_ms);
+        top--;
+    }
+    int argCount = top - 3;
     int pairCount = argCount * 2;
 
     int expand = 0;
@@ -268,13 +315,8 @@ int java_runAsync(lua_State* L) {
     (*env)->DeleteLocalRef(env, jargs);
     (*env)->DeleteLocalRef(env, taskCls);
 
-    jclass agentCls = (*env)->FindClass(env, "com/luajava/LuaAgent");
-    jmethodID submitMid = (*env)->GetStaticMethodID(env, agentCls, "submitTask", "(Lcom/luajava/AgentTask;)V");
-    if (submitMid) {
-        (*env)->CallStaticVoidMethod(env, agentCls, submitMid, task);
-    }
+    submit_agent_task(env, task, has_timeout, timeout_ms);
     (*env)->DeleteLocalRef(env, task);
-    (*env)->DeleteLocalRef(env, agentCls);
 
     return 0;
 }
@@ -283,7 +325,15 @@ int java_runAsyncObj(lua_State* L) {
     int pid = (int)luaL_checkinteger(L, 1);
     luaL_checktype(L, 2, LUA_TUSERDATA);
     const char* method = luaL_checkstring(L, 3);
-    int argCount = lua_gettop(L) - 3;
+
+    int top = lua_gettop(L);
+    long timeout_ms = 0;
+    int has_timeout = 0;
+    if (top >= 4 && lua_istable(L, top)) {
+        has_timeout = task_option_timeout(L, top, &timeout_ms);
+        top--;
+    }
+    int argCount = top - 3;
     int pairCount = argCount * 2;
 
     int expand = 0;
@@ -310,11 +360,8 @@ int java_runAsyncObj(lua_State* L) {
     (*env)->DeleteLocalRef(env, jargs);
     (*env)->DeleteLocalRef(env, taskCls);
 
-    jclass agentCls = (*env)->FindClass(env, "com/luajava/LuaAgent");
-    jmethodID submitMid = (*env)->GetStaticMethodID(env, agentCls, "submitTask", "(Lcom/luajava/AgentTask;)V");
-    if (submitMid) (*env)->CallStaticVoidMethod(env, agentCls, submitMid, task);
+    submit_agent_task(env, task, has_timeout, timeout_ms);
     (*env)->DeleteLocalRef(env, task);
-    (*env)->DeleteLocalRef(env, agentCls);
     return 0;
 }
 

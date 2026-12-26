@@ -123,6 +123,49 @@ public class LuaRuntime implements AutoCloseable {
         return _getGlobalObject(statePtr, name);
     }
 
+    /**
+     * 读取全局函数；不存在或不是函数时返回 null。
+     */
+    public LuaFunctionObj getFunction(String name) {
+        Object v = _getGlobalObject(statePtr, name);
+        return v instanceof LuaFunctionObj ? (LuaFunctionObj) v : null;
+    }
+
+    /**
+     * 新建一个空 Lua table（活引用），用完调用 {@link LuaTable#destroy()}。
+     */
+    public LuaTable newTable() {
+        LuaFunctionObj chunk = compile("return {}");
+        if (chunk == null) {
+            return null;
+        }
+        try {
+            Object v = chunk.call();
+            return v instanceof LuaTable ? (LuaTable) v : null;
+        } finally {
+            chunk.destroy();
+        }
+    }
+
+    /**
+     * 执行一段 Lua 代码（chunk），返回全部返回值。
+     * 参数通过 {@code ...} 传入 chunk，例如 {@code eval("local a,b = ...; return a+b", 1, 2)}。
+     *
+     * @throws com.luajava.exception.LuaSyntaxError 编译失败
+     * @throws com.luajava.exception.LuaRuntimeError 执行失败
+     */
+    public Object[] eval(String code, Object... args) {
+        LuaFunctionObj chunk = compile(code);
+        if (chunk == null) {
+            return new Object[0];
+        }
+        try {
+            return chunk.callMultiple(args);
+        } finally {
+            chunk.destroy();
+        }
+    }
+
     public Object callFunction(String name, Object... args) {
         Object[] r = callFunctionMultiple(name, args);
         return (r != null && r.length > 0) ? r[0] : null;

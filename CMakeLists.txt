@@ -74,6 +74,26 @@ if(JAVA_JVM_LIBRARY)
     set(_JNI_JVM_LIBRARY "${JAVA_JVM_LIBRARY}")
 endif()
 
+# 缓存中可能是已卸载/升级前的 JDK 路径，先校验再采用
+if(_JNI_INCLUDE_DIRS)
+    set(_jni_h_found FALSE)
+    foreach(_inc IN LISTS _JNI_INCLUDE_DIRS)
+        if(NOT IS_DIRECTORY "${_inc}")
+            set(_JNI_INCLUDE_DIRS "")
+            break()
+        endif()
+        if(EXISTS "${_inc}/jni.h")
+            set(_jni_h_found TRUE)
+        endif()
+    endforeach()
+    if(NOT _jni_h_found)
+        set(_JNI_INCLUDE_DIRS "")
+    endif()
+endif()
+if(_JNI_JVM_LIBRARY AND NOT EXISTS "${_JNI_JVM_LIBRARY}")
+    set(_JNI_JVM_LIBRARY "")
+endif()
+
 # 2.2 缺失时按 JAVA_HOME 手工定位
 if(NOT _JNI_INCLUDE_DIRS OR NOT _JNI_JVM_LIBRARY)
     set(_JAVA_HOME_CANDIDATES "")
@@ -162,9 +182,9 @@ message(STATUS "JNI include: ${JNI_INCLUDE_DIRS}")
 message(STATUS "JNI jvm library: ${JNI_LIBRARIES}")
 
 # ========== 3. Sleef SIMD 库（默认启用；x86_64 走 AVX2 4 宽向量 API） ==========
-# 说明：clac 批量数学函数使用 Sleef 的 d4 向量 API（Sleef_xxxd4_u10/u35avx2），
+# 说明：calc 批量数学函数使用 Sleef 的 d4 向量 API（Sleef_xxxd4_u10/u35avx2），
 # 一次处理 4 个 double；仅在 x86+AVX2 下启用向量路径，其余情况回退标量/libm。
-option(LUAJAVA_ENABLE_SLEEF "Enable Sleef AVX2 vector math in clac (falls back to libm)" ON)
+option(LUAJAVA_ENABLE_SLEEF "Enable Sleef AVX2 vector math in calc (falls back to libm)" ON)
 
 set(NATIVE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/native")
 set(SLEEF_DIR "${NATIVE_DIR}/libs/sleef")
@@ -198,20 +218,26 @@ if(SLEEF_INCLUDE_DIR AND SLEEF_LIBRARY)
 else()
     set(USE_SLEEF FALSE)
     if(LUAJAVA_ENABLE_SLEEF)
-        message(STATUS "Sleef requested but not found (headers and library required), clac will use libm")
+        message(STATUS "Sleef requested but not found (headers and library required), calc will use libm")
     else()
-        message(STATUS "Sleef disabled, clac will use libm")
+        message(STATUS "Sleef disabled, calc will use libm")
     endif()
 endif()
 
-# ========== 4. 查找 OpenMP（批量运算并行加速，可与 Sleef 叠加） ==========
-find_package(OpenMP)
-if(OpenMP_C_FOUND)
-    set(USE_OPENMP TRUE)
-    message(STATUS "OpenMP found, batch operations will use parallel loops")
+# ========== 4. 查找 OpenMP（可选；批量运算并行加速，可与 Sleef 叠加） ==========
+option(LUAJAVA_ENABLE_OPENMP "Enable OpenMP parallel loops in calc batch operations" ON)
+if(LUAJAVA_ENABLE_OPENMP)
+    find_package(OpenMP)
+    if(OpenMP_C_FOUND)
+        set(USE_OPENMP TRUE)
+        message(STATUS "OpenMP found, batch operations will use parallel loops")
+    else()
+        set(USE_OPENMP FALSE)
+        message(STATUS "OpenMP not found, batch operations will run serially")
+    endif()
 else()
     set(USE_OPENMP FALSE)
-    message(STATUS "OpenMP not found, batch operations will run serially")
+    message(STATUS "OpenMP disabled (LUAJAVA_ENABLE_OPENMP=OFF), batch operations will run serially")
 endif()
 
 # ========== 5. 定义版本宏 ==========
@@ -222,7 +248,7 @@ add_library(luajava SHARED
     "${NATIVE_DIR}/jni/luajava.c"
     "${NATIVE_DIR}/lualib/lualibjava.c"
     "${NATIVE_DIR}/lualib/lualib_async.c"
-    "${NATIVE_DIR}/lualib/lualib_clac.c"
+    "${NATIVE_DIR}/lualib/lualib_calc.c"
     "${NATIVE_DIR}/lualib/lualib_gc.c"
     "${NATIVE_DIR}/lualib/lualib_utils.c"
     "${NATIVE_DIR}/lualib/lua_custom_init.c"
@@ -239,14 +265,14 @@ target_include_directories(luajava PRIVATE
 # 添加 Sleef 头文件路径并链接 Sleef 库
 if(USE_SLEEF)
     target_include_directories(luajava PRIVATE "${SLEEF_INCLUDE_DIR}")
-    target_compile_definitions(luajava PRIVATE CLAC_USE_SLEEF)
+    target_compile_definitions(luajava PRIVATE CALC_USE_SLEEF)
     target_link_libraries(luajava PRIVATE ${SLEEF_LIBRARY})
 endif()
 
 target_link_libraries(luajava PRIVATE lua ${JNI_LIBRARIES} dl)
 
 if(USE_OPENMP)
-    target_compile_definitions(luajava PRIVATE CLAC_USE_OPENMP)
+    target_compile_definitions(luajava PRIVATE CALC_USE_OPENMP)
     target_link_libraries(luajava PRIVATE OpenMP::OpenMP_C)
 endif()
 

@@ -45,8 +45,8 @@ extern int java_table_dispatch(lua_State* L, jobject obj);   // Map/List → Jav
 extern PromiseEntry* promise_find(int id);   // 调用方须持有 promise_mutex
 extern void promise_remove(PromiseEntry* e); // 调用方须持有 promise_mutex
 
-// ========== lualib_clac.c 导出的函数 ==========
-extern int luaopen_clac(lua_State* L);
+// ========== lualib_calc.c 导出的函数 ==========
+extern int luaopen_calc(lua_State* L);
 
 // ========== lua_custom_init.c 导出的函数 ==========
 extern void lua_open_custom_libs(lua_State* L);

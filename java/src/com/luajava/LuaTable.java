@@ -10,7 +10,7 @@ import java.lang.ref.Cleaner;
  * <p>通常由互调引擎在遇到 Lua table 参数时自动创建；也可以作为 Java 方法/回调的
  * 形参类型直接接收 Lua table。使用后应调用 {@link #destroy()} 释放本机引用。
  */
-public class LuaTable {
+public class LuaTable implements AutoCloseable {
     private static final Cleaner CLEANER = Cleaner.create();
 
     private long statePtr; // 指向 lua_State* 的指针
@@ -95,4 +95,10 @@ public class LuaTable {
     private native int sizeNative();
     private native Object[] keysNative();
     private static native void releaseNative(long statePtr, int ref);
+
+    /** 等价于 {@link #destroy()}，便于 try-with-resources。 */
+    @Override
+    public void close() {
+        destroy();
+    }
 }

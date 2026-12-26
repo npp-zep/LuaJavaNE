@@ -103,6 +103,37 @@ public class AsyncTest extends BaseTest {
     }
 
     @Test
+    void asyncTimeoutOption() {
+        // 末尾选项表 {timeout=毫秒}：超时后任务以 E:Task timeout... 完成
+        L.doString("id = java.promise()");
+        L.doString("java.runAsync(id, 'java.lang.Thread', 'sleep', 1000, {timeout=100})");
+        L.doString("repeat done, result = java.checkPromise(id);"
+                + " if not done then java.yield(5) end until done");
+        assertTrue(L.getGlobal("result").contains("Task timeout after 100 MILLISECONDS"));
+    }
+
+    @Test
+    void asyncTimeoutOptionInstance() {
+        L.doString("Thread = java.import('java.lang.Thread')");
+        L.doString("t = Thread:new()");
+        L.doString("id = java.promise()");
+        L.doString("java.runAsyncObj(id, t, 'sleep', 1000, {timeout=100})");
+        L.doString("repeat done, result = java.checkPromise(id);"
+                + " if not done then java.yield(5) end until done");
+        assertTrue(L.getGlobal("result").contains("Task timeout after 100 MILLISECONDS"));
+    }
+
+    @Test
+    void asyncTimeoutZeroDisablesLimit() {
+        // timeout=0 表示不设超时，任务正常完成
+        L.doString("id = java.promise()");
+        L.doString("java.runAsync(id, 'java.lang.Thread', 'sleep', 50, {timeout=0})");
+        L.doString("repeat done = java.checkPromise(id);"
+                + " if not done then java.yield(5) end until done");
+        assertEquals("true", L.getGlobal("done"));
+    }
+
+    @Test
     void asyncShutdown() {
         L.doString("id = java.promise()");
         L.doString("java.runAsync(id, 'java.lang.Thread', 'sleep', '10')");

@@ -220,19 +220,18 @@ Lua 的 table 可直接作为 Java 参数传入，Java 侧以 `com.luajava.LuaTa
 ```lua
 -- Lua 侧：调用接收 LuaTable 的 Java 方法
 local TestBridge = java.import("com.luajava.TestBridge")  -- 测试夹具，见 test/TestBridge.java
-local t = { name = "lua", n = 5 }
+local t = { name = "lua", n = 5, x = 5 }
 TestBridge.analyze(t)   -- Java 读取字段
-TestBridge.touch(t)     -- Java 原地修改
+TestBridge.touch(t)     -- Java 原地修改（x 变为 10 倍）
 print(t.x)              -- 50（Java 写入后 Lua 立即可见）
 ```
 
 > `TestBridge` 是 `test/` 下的测试夹具，运行 `make test` 后位于 `out/`；后续小节沿用该 import。
 
 ```java
-// Java 侧
-public static void analyze(LuaTable t) {
-    System.out.println(t.get("name")); // "lua"
-    System.out.println(t.size());      // 键数
+// Java 侧（与 test/TestBridge.java 一致）
+public static String analyze(LuaTable t) {
+    return "name=" + t.get("name") + " size=" + t.size();
 }
 public static void touch(LuaTable t) { t.put("x", 50); }
 public static long countKeys(LuaTable t) {
@@ -347,22 +346,28 @@ local id = java.promise()   -- 返回一个整数 ID
 ### 10.2 提交静态方法任务
 
 ```lua
-java.runAsync(id, "类名", "方法名", 参数1, 参数2, ...)
+java.runAsync(id, "类名", "方法名", 参数1, 参数2, ..., [opts])
 ```
 
 示例：
 ```lua
 local id = java.promise()
 java.runAsync(id, "java.lang.Integer", "parseInt", "123")
+
+-- 5 秒超时（默认 300 秒；timeout=0 表示不超时）
+local id2 = java.promise()
+java.runAsync(id2, "java.lang.Thread", "sleep", 10000, {timeout=5000})
 ```
 
-参数可以是标量，也可以是 Java 对象/数组 userdata：对象会登记到参数对象池并以 id 传递，任务结束后自动释放；`table`/`function` 不支持。
+参数可以是标量，也可以是 Java 对象/数组 userdata：对象会登记到参数对象池并以 id 传递，任务结束后自动释放；`function` 与非末尾 `table` 不支持，末尾 `table` 视为任务选项（目前支持 `timeout`，单位毫秒）。超时后 `checkPromise` / `await` / `onComplete` 收到 `Task timeout after N MILLISECONDS`。
 
 ### 10.3 提交实例方法任务
 
 ```lua
-java.runAsyncObj(id, 对象, "方法名", 参数1, 参数2, ...)
+java.runAsyncObj(id, 对象, "方法名", 参数1, 参数2, ..., [opts])
 ```
+
+`opts` 与 `java.runAsync` 相同，支持 `{timeout=毫秒}`。
 
 示例：
 ```lua
@@ -524,7 +529,7 @@ java.cleanup()
 | `string`（单个码点）或整数 | `char` / `Character` | 超出 BMP 的码点取高代理项；空串为 `\0` |
 | `table` (用作参数) | `com.luajava.LuaTable`（惰性活引用） | 直接传递，Java 以 `LuaTable` 接收，读写实时生效（见第 8 节） |
 | `userdata` (Java 对象) | 对应 Java 对象            | 保持原引用                         |
-| `function`    | 不直接支持，可用代理封装       | 可通过 `java.createProxy` 包装为接口 |
+| `function`    | `com.luajava.LuaFunctionObj` | Java 侧可直接调用（`f.call(...)`）；也可用 `java.createProxy` 包装为接口 |
 
 **返回值转换**：
 - Java `void` → Lua `nil`
@@ -541,6 +546,7 @@ java.cleanup()
 - Java 布尔 → Lua `boolean`
 - Java 数组 → Lua `Java.Array` userdata（0 基索引、`#` 长度、元素读写）
 - Java `Map` / `List` / `Collection` → Lua 惰性容器 userdata（见第 8 节）
+- Java `LuaTable` → 还原为原 Lua table；`LuaFunctionObj` → 还原为原 Lua 函数（活引用，不复制）
 - 其他 Java 对象 → Lua Java 对象 userdata（可继续调用其方法）
 
 > **字符串编码**：双向均按标准 UTF-8 转换。emoji 等增补平面字符（4 字节 UTF-8）可正确往返；非法 UTF-8 字节或孤立 UTF-16 代理项会替换为 `U+FFFD`。Java `char` / `Character` 只能表示 BMP 码点。
@@ -557,9 +563,9 @@ java.cleanup()
 
 4. **数组索引**：Java 数组在 Lua 中索引从 0 开始（与 Java 一致），`#arr` 返回数组长度。
 
-5. **异步超时**：Lua 侧没有取消/超时 API，底层默认超时 300 秒，可在 Lua 侧用 `utils.timer` 自行实现超时控制。
+5. **异步超时**：默认 300 秒，可在任务参数末尾传 `{timeout=毫秒}` 覆盖（`0` 不超时）；Lua 侧暂未暴露任务取消接口。
 
-6. **异步参数与 await**：Java 对象参数经参数对象池传递并在任务结束后释放；`table`/`function` 不能作为异步参数。`java.await` 必须在协程内等待未完成任务，失败时返回 `E:` 后的错误文本（不抛出）。
+6. **异步参数与 await**：Java 对象参数经参数对象池传递并在任务结束后释放；`function` 与非末尾 `table` 不能作为异步参数，末尾 `table` 按任务选项（`{timeout=毫秒}`）处理。`java.await` 必须在协程内等待未完成任务，失败时返回 `E:` 后的错误文本（不抛出）。
 
 7. **Unicode**：字符串按标准 UTF-8 双向转换；非法字节或孤立代理项替换为 `U+FFFD`；Java `char` 只能表示 BMP 字符，无法承载 emoji 等增补平面码点。
 
@@ -615,4 +621,4 @@ print(java.fetch("counter"))     -- 100
 - Java 侧 API 文档（LuaRuntime 等）见 `docs/` 目录或源码注释。
 
 ---
-*本文档对应 LuaJavaNE 版本 2.5.1。*
+*本文档对应 LuaJavaNE v2.5.1 及之后的未发布改动。*

@@ -77,7 +77,7 @@ public class LineEditor {
             "complete", "newArray", "store", "fetch", "listall", "deleteStore",
             "runAsync", "runAsyncObj", "getObject", "checkPromise"
         });
-        MODULE_FUNCTIONS.put("clac", new String[]{
+        MODULE_FUNCTIONS.put("calc", new String[]{
             "pi", "e", "abs", "floor", "ceil", "round", "trunc", "rint", "nearbyint",
             "min", "max", "pow", "sqrt", "cbrt", "hypot",
             "exp", "exp2", "expm1", "log", "log10", "log2", "log1p",

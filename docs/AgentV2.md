@@ -31,7 +31,7 @@ Promise 是一个**任务凭证**，由 `java.promise()` 创建，返回一个�
 ### 线程池
 - 底层由 `LuaAgent` 管理，基于 `ThreadPoolExecutor`。
 - 核心线程数 = `max(CPU核心数 * 2, 4)`，所有线程为守护线程。
-- 任务超时默认为 300 秒，可配置（通过 `submitTaskFuture` 的重载，但目前 Lua API 未暴露超时参数，可根据需要扩展）。
+- 任务超时默认 300 秒；可在 `java.runAsync` / `java.runAsyncObj` 末尾传 `{timeout=毫秒}` 覆盖（`0` 表示不超时），Java 侧对应 `submitTaskFuture(task, timeout, unit)`。
 
 ---
 
@@ -45,7 +45,7 @@ local id2 = java.promise(true)   -- Object[] 结果展开为多值
 ```
 `expand_arrays` 为 `true` 时，异步方法返回的 `Object[]` 会被序列化为 `M:` 多值协议，`checkPromise` / `onComplete` 可一次拿到多个值；默认 `false` 保持兼容，数组仍通过 `O:id` + `java.getObject` 取回。
 
-### `java.runAsync(id, class_name, method_name, ...)`
+### `java.runAsync(id, class_name, method_name, ..., [opts])`
 提交一个**静态方法**异步任务。
 
 **参数**：
@@ -53,7 +53,9 @@ local id2 = java.promise(true)   -- Object[] 结果展开为多值
 - `class_name` (string)：类的全限定名，如 `"java.lang.Integer"`。
 - `method_name` (string)：方法名。特殊方法名 `"new"` 表示调用构造器。
 - `...` (可变参数)：传递给 Java 方法的参数。每个参数在 Lua 中提供**值和类型提示**（自动推断），底层会按顺序匹配。
-  支持 `String`、`boolean`、整数（`int`/`long`/`short`/`byte` 及包装类）、`float`/`double`、`char`/`Character`、`BigInteger`/`BigDecimal`，以及枚举（按常量名，如 `"RED"`）。Java 对象/数组（userdata）也可直接传入：底层登记到参数对象池并以 `O` 提示传递，任务结束后自动释放。Lua `table`/`function` 不能作为异步参数。超出目标类型范围或无法解析时，任务返回 `no matching method: ... (原因)`。
+  支持 `String`、`boolean`、整数（`int`/`long`/`short`/`byte` 及包装类）、`float`/`double`、`char`/`Character`、`BigInteger`/`BigDecimal`，以及枚举（按常量名，如 `"RED"`）。Java 对象/数组（userdata）也可直接传入：底层登记到参数对象池并以 `O` 提示传递，任务结束后自动释放。`function` 与非末尾 `table` 不能作为异步参数；末尾的 `table` 会被当作任务选项（见下方 `opts`）。超出目标类型范围或无法解析时，任务返回 `no matching method: ... (原因)`。
+- `opts` (table，可选)：任务选项，需放在参数末尾（`table` 不能作为方法参数，因此不会有歧义）。
+  - `timeout` (integer，毫秒)：任务超时时间；省略时沿用默认 **300 秒**，`0` 表示不设超时。超时后任务被取消，`checkPromise` / `await` / `onComplete` 收到 `E:Task timeout after N MILLISECONDS`。
 
 **返回值**：无（任务提交后立即返回）。
 
@@ -62,9 +64,13 @@ local id2 = java.promise(true)   -- Object[] 结果展开为多值
 local id = java.promise()
 java.runAsync(id, "java.lang.Integer", "parseInt", "42")
 -- 稍后检查结果
+
+-- 限制 5 秒超时
+local id2 = java.promise()
+java.runAsync(id2, "java.lang.Thread", "sleep", 10000, {timeout=5000})
 ```
 
-### `java.runAsyncObj(id, obj, method_name, ...)`
+### `java.runAsyncObj(id, obj, method_name, ..., [opts])`
 提交一个**实例方法**异步任务。
 
 **参数**：
@@ -72,6 +78,7 @@ java.runAsync(id, "java.lang.Integer", "parseInt", "42")
 - `obj` (userdata)：Java 对象实例（通过 `java.import` 构造或从之前异步任务返回）。
 - `method_name` (string)：实例方法名。
 - `...` (可变参数)：方法参数。
+- `opts` (table，可选)：与 `java.runAsync` 相同，支持 `timeout`（毫秒；默认 300 秒，`0` 不超时）。
 
 **示例**：
 ```lua
@@ -79,6 +86,10 @@ local String = java.import("java.lang.String")
 local s = String:new("Hello World")
 local id = java.promise()
 java.runAsyncObj(id, s, "length")
+
+-- 1 秒超时
+local id2 = java.promise()
+java.runAsyncObj(id2, s, "substring", 0, 3, {timeout=1000})
 ```
 
 ### `java.checkPromise(id)`
@@ -324,7 +335,10 @@ end
 如果你需要从 Java 侧提交任务，可以使用 `LuaAgent` 类：
 
 ### `LuaAgent.submitTask(AgentTask task)`
-提交一个 `AgentTask` 对象，任务结果将通过 JNI 回调 `complete(int pid, String result)` 返回。
+提交一个 `AgentTask` 对象，任务结果将通过 JNI 回调 `complete(int pid, String result)` 返回。使用默认 300 秒超时。
+
+### `LuaAgent.submitTaskFuture(AgentTask task[, timeout, unit])`
+同上，返回 `Future<String>`；显式传入超时（如 `submitTaskFuture(task, 5, TimeUnit.SECONDS)`），`timeout <= 0` 表示不设超时。
 
 ### `AgentTask` 构造
 - **静态方法**：`new AgentTask(pid, className, methodName, args)`  
@@ -342,7 +356,7 @@ end
 
 1. **线程安全**：`LuaAgent` 的线程池是**共享的**，所有 `LuaRuntime` 实例共用。关闭单个 `LuaRuntime` 不会关闭线程池，需要手动调用 `LuaAgent.shutdown()`（或进程退出时自动清理）。
 2. **对象生命周期**：通过 `getObject` 获取的对象是 `userdata`，受 Lua GC 管理。若对象被回收，对应的 JVM 全局引用会释放。
-3. **超时处理**：当前 Lua API 未暴露超时参数，但底层默认超时 300 秒。若需自定义，可扩展 `java.runAsync` 增加超时参数。
+3. **超时处理**：默认超时 300 秒；Lua 侧用 `{timeout=毫秒}`（`0` 不超时）覆盖，Java 侧用 `submitTaskFuture(task, timeout, unit)`。
 4. **性能开销**：每次 `checkPromise` 都会进行互斥锁操作和哈希查找，但开销极小（~微秒级），可高频轮询。
 5. **返回值限制**：任意非基本类型（包括 `byte[]`）都会注册到对象池并返回 `O:id`，可用 `java.getObject` 取回 userdata；但不会自动深拷贝或展开嵌套结构，大数据建议自行序列化。
 6. **协程交互**：Promise 机制与 Lua 协程兼容：可在协程中轮询，也可用 `java.await` 直接等待（由工作线程恢复协程）。
@@ -387,13 +401,14 @@ A: 放在 `coroutine` 内，主线程循环调用 `java.yield(ms)` 让出 Lua �
 
 ## 版本历史
 
+- **Unreleased**：`java.runAsync` / `java.runAsyncObj` 支持末尾 `{timeout=毫秒}`（默认仍 300 秒，`0` 不超时），超时统一报告 `Task timeout after N MILLISECONDS`；Java 侧新增 `submitTaskFuture(task, timeout, unit)` 文档。
 - **v2.5.1**：`java.load(path, {natives=true})` 支持提取并绑定 JAR 内含的 `.so`/`.dylib`/`.dll`（按平台过滤，经 `findLibrary` 绑定）；新增类覆盖、跨 JAR 重复、平台不匹配等告警，作为第二个返回值返回并输出到 stderr。
 - **v2.5.0**：新增 `java.load(path, ...)`，可在运行期附加 JAR/ZIP 或 class 目录，`java.import`、`java.createProxy`、`java.runAsync` 均可访问其中的类。
 - **v2.4.1**：修复 7 参及以上 Java 方法调用的签名缓冲栈溢出（自动回退反射）；Java/Lua 字符串统一按标准 UTF-8 转换（emoji 可正确往返、`char` 不再截断）；同步调用异常保留 Java 异常类名与消息；异步支持 Java 对象参数，`java.await` 可由任务完成恢复协程；新增 `java.cleanup()` 清空全局存储。
 - **v2.4.0**：`java.promise(true)` 可选把 `Object[]` 结果展开为多值；结果池淘汰不再静默（`java.getObject` 明确报错，`LuaAgent.wasEvicted` / `getRegistryStats` 可查询）；异步参数新增 `short`/`byte`/`char`/`BigInteger`/`BigDecimal`/枚举支持并改进重载匹配；超时检查改用单一调度线程；Promise 生命周期统一由 `Cleaner` 管理。
 - **v2.2.5**：新增回调式消费 API `java.onComplete(id, callback)`，与 `checkPromise` 轮询并存，用户按需二选一；新增 `java.yield(ms)` 等待原语（释放 Lua 锁）；统一 PromiseEntry 生命周期清理。
 - **v2.0**：初始版本，支持静态/实例异步调用、对象池、多返回值。
-- **未来计划**：支持任务取消、超时控制、自定义线程池配置。
+- **未来计划**：Lua 侧任务取消接口、自定义线程池配置。
 
 ---
 
@@ -407,4 +422,4 @@ A: 放在 `coroutine` 内，主线程循环调用 `java.yield(ms)` 让出 Lua �
 
 ---
 
-*文档最后更新：v2.5.1*
+*文档最后更新：v2.5.1 及之后的未发布改动*

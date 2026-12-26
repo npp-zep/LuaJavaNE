@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.List;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.Set;
 import java.util.logging.Logger;
 
 public class LuaAgent {
@@ -82,6 +83,8 @@ public class LuaAgent {
     // ============ 任务跟踪 ============
     private static final ConcurrentHashMap<Integer, Future<?>> taskFutures = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Integer, Long> taskStartTimes = new ConcurrentHashMap<>();
+    // 已被超时取消的任务：让工作线程把 InterruptedException 统一报告为超时，避免竞态消息
+    private static final Set<Integer> timedOutTasks = ConcurrentHashMap.newKeySet();
     // 单个调度线程负责所有任务超时，避免每个任务创建一个 Thread
     private static volatile ScheduledThreadPoolExecutor timeoutScheduler;
 
@@ -186,7 +189,13 @@ public class LuaAgent {
                     result = AsyncRunner.runStatic(task.className, task.methodName, task.args, task.expandArrays);
                 }
                 
-                totalTasksCompleted.incrementAndGet();
+                // AsyncRunner 会把被中断的调用转成 E: 字符串返回，这里统一按超时报告，
+                // 避免与调度线程的 complete 产生「InterruptedException / timeout」竞态。
+                if (timedOutTasks.remove(pid)) {
+                    result = "E:Task timeout after " + timeout + " " + unit;
+                } else {
+                    totalTasksCompleted.incrementAndGet();
+                }
                 taskStartTimes.remove(pid);
                 complete(pid, result);
                 return result;
@@ -194,7 +203,10 @@ public class LuaAgent {
             } catch (Exception e) {
                 totalTasksFailed.incrementAndGet();
                 taskStartTimes.remove(pid);
-                String errorMsg = "E:" + e.toString();
+                // 超时取消时，工作线程收到的是 InterruptedException；统一报告为超时
+                String errorMsg = timedOutTasks.remove(pid)
+                        ? "E:Task timeout after " + timeout + " " + unit
+                        : "E:" + e.toString();
                 try {
                     complete(pid, errorMsg);
                 } catch (Exception completeEx) {
@@ -202,6 +214,7 @@ public class LuaAgent {
                 }
                 throw e;
             } finally {
+                timedOutTasks.remove(pid);
                 // 任务结束（成功/失败/被超时取消）后取消延迟检查，避免其堆积到超时时间点
                 ScheduledFuture<?> scheduled = timeoutTask.get();
                 if (scheduled != null) scheduled.cancel(false);
@@ -240,6 +253,8 @@ public class LuaAgent {
         try {
             return scheduler.schedule(() -> {
                 if (!future.isDone() && !future.isCancelled()) {
+                    // 先标记再中断：工作线程的 catch 会据此报告超时而不是 InterruptedException
+                    timedOutTasks.add(pid);
                     boolean cancelled = future.cancel(true);
                     if (cancelled) {
                         totalTasksTimeout.incrementAndGet();
@@ -250,6 +265,8 @@ public class LuaAgent {
                         } catch (Exception e) {
                             // ignore
                         }
+                    } else {
+                        timedOutTasks.remove(pid);
                     }
                 }
             }, timeout, unit);
@@ -346,6 +363,7 @@ public class LuaAgent {
         evictedIds.clear();
         taskFutures.clear();
         taskStartTimes.clear();
+        timedOutTasks.clear();
     }
 
     // ============================================================
@@ -527,6 +545,7 @@ public class LuaAgent {
                 clearRegistry();
                 taskFutures.clear();
                 taskStartTimes.clear();
+                timedOutTasks.clear();
             }
         }
     }
@@ -550,6 +569,7 @@ public class LuaAgent {
             clearRegistry();
             taskFutures.clear();
             taskStartTimes.clear();
+            timedOutTasks.clear();
         }
     }
 

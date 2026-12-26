@@ -4,11 +4,19 @@ All notable changes to LuaJavaNE will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Java-side API conveniences**: `LuaRuntime.eval(code, args...)` executes a chunk and returns all values, `getFunction(name)` returns a global function (or `null`), and `newTable()` creates an empty live `LuaTable`. `LuaTable` / `LuaFunctionObj` now implement `AutoCloseable` (`close()` == `destroy()`), and passing a `LuaTable` back through `setGlobal` or call arguments restores the original Lua table instead of wrapping it as a Java userdata proxy.
+- **Async task timeout exposed**: `java.runAsync` / `java.runAsyncObj` accept a trailing options table `{timeout=<milliseconds>}`, mapped to `LuaAgent.submitTaskFuture(task, timeout, MILLISECONDS)`. Omitting it keeps the existing 300-second default; `timeout=0` disables the limit. A timed-out task completes with `E:Task timeout after N MILLISECONDS`.
+
 ### Changed
+- **`java.__agent_exec` hidden**: the unused internal hook was removed from the `java` module table (and its dead C function deleted), so it no longer shows up when inspecting the module. Use the documented `java.complete` / Promise APIs instead.
+- **`calc` build options**: Sleef and OpenMP are now explicit compile-time switches — `-DLUAJAVA_ENABLE_SLEEF=OFF` and the new `-DLUAJAVA_ENABLE_OPENMP=OFF` disable the vector/parallel paths entirely. Both default to ON and still fall back to libm / serial loops automatically when unavailable.
+- **`calc` module renamed**: the math/SIMD library is now `calc` (`require("calc")`, `luaopen_calc`, `Calc.Array`, `CALC_USE_*` build flags) instead of the old `clac` spelling. Docs, examples, REPL completion and CMake messages were updated; existing scripts must switch to `require("calc")`.
 - **`testpkg.TestBridge` moved back into `test/`**: the fixture is now `test/TestBridge.java` (package `com.luajava`) and its demo-style `System.out` calls are replaced by return values asserted in the new JUnit suite `TestBridgeTest`, which covers the same Lua↔Java table interop through the `java.import` path. Release jars no longer carry `testpkg`; `examples/table_bridge.lua` imports `com.luajava.TestBridge` and therefore needs `make test` first.
 
 ### Docs
 - **`docs/Lua4Java.md` aligned with the current Java API**: fixed the `compile()` example (a chunk must be called before invoking the returned function), documented `LuaTable`/`LuaFunctionObj` type mapping and the `LuaTable` methods, added a `LuaRuntime` method cheat-sheet, a `JarLoader` section (including `natives=true` and warnings), and refreshed the FAQ/type-mapping notes.
+- **Consistency pass across README and `docs/`**: documented the async `{timeout=ms}` option (README, `Java4Lua.md`, `AgentV2.md`), the `LuaFunctionObj`/`LuaTable` round-trip mappings, the `calc` rename and its optional Sleef/OpenMP switches (`APIs.md`), fixed the Java snippet fences/comments in README, aligned the `TestBridge` sample with the real fixture, and refreshed doc version footers.
 
 ## [2.5.1] - 2026-11-08
 
@@ -44,7 +52,7 @@ All notable changes to LuaJavaNE will be documented in this file.
 ### Added
 - **Python-style multi-line REPL editing**: the JLine REPL now keeps the whole logical block in one editable buffer. Arrow keys move between physical lines first and only switch history at the first/last line (`up-line-or-history`/`down-line-or-history`), a block is submitted by a blank line while a closed single-line statement submits immediately, an unterminated string/bracket keeps the buffer open, multi-line entries stay one history item, and continuation lines use a `>> ` prompt with Lua-keyword auto-indentation (`LuaCompletenessChecker`). Ctrl-C aborts the pending block.
 - **`InputCompletenessChecker` SPI**: pluggable `check(buffer)` / `indentationFor(buffer)` used by `LineEditor` to decide continuation vs submission; the Lua implementation lexes short/long strings, long brackets, comments, bracket nesting and block keywords (`if`/`for`/`while`/`do`/`function`/`repeat` → `end`/`until`).
-- **OpenMP batch parallelism**: `clac` batch functions now run `omp parallel for` for arrays of 4096+ elements, tunable with `OMP_NUM_THREADS`. On 8 cores, 2M-element `batch_sin` drops from ~0.24 s to ~0.12 s. Builds without OpenMP run serially.
+- **OpenMP batch parallelism**: `calc` batch functions now run `omp parallel for` for arrays of 4096+ elements, tunable with `OMP_NUM_THREADS`. On 8 cores, 2M-element `batch_sin` drops from ~0.24 s to ~0.12 s. Builds without OpenMP run serially.
 - **Sleef AVX2 vector kernels for batch math**: batch functions now use Sleef `d4` AVX2 vector routines (28 symbols) instead of scalar math; `batch_sqrt`/`batch_abs` use the hardware `sqrtpd`/`vandpd` instructions directly. Array tails and hosts without AVX2 automatically fall back to scalar/libm.
 - **Opt-in multi-value async results**: `java.promise(true)` expands an `Object[]` task result into the `M:` protocol, so `checkPromise` and `onComplete` receive one Lua value per element. Elements are length-prefixed (safe for `:`/`|`) and non-primitive elements remain retrievable via `java.getObject`. Without the flag, arrays keep returning `O:id` as before.
 
@@ -100,7 +108,7 @@ All notable changes to LuaJavaNE will be documented in this file.
 ## [2.2.7] - 2026-09-05
 ### Added
 - **`java.listall()` to enumerate the cross-state store**: iterates the FNV-1a hash table and returns a `key -> value` Lua table snapshot of all stored entries, e.g. `for k, v in pairs(java.listall()) do ... end`. Entries whose value was degraded to `nil` (unsupported complex types) are skipped. Registered between `fetch` and `deleteStore`; documented in README and `docs/Java4Lua.md`.
-- **Module-aware REPL autocompletion**: the JLine completer now covers the full Lua 5.4 standard library (base globals plus `string`, `table`, `math`, `io`, `os`, `coroutine`, `utf8`, `debug`, `package`) and all LuaJavaNE extension libraries (`java`, `clac`, `utils`, `gc`). Typing a dotted prefix like `string.s` or `clac.batch_` only suggests functions of that module; bare words complete keywords, base functions and module names.
+- **Module-aware REPL autocompletion**: the JLine completer now covers the full Lua 5.4 standard library (base globals plus `string`, `table`, `math`, `io`, `os`, `coroutine`, `utf8`, `debug`, `package`) and all LuaJavaNE extension libraries (`java`, `calc`, `utils`, `gc`). Typing a dotted prefix like `string.s` or `calc.batch_` only suggests functions of that module; bare words complete keywords, base functions and module names.
 
 ### Fixed
 - **REPL autocompletion no longer appends a trailing space**: JLine itself appends a space after a completed word whenever the `Candidate` is marked `complete` — even with a `null` suffix. The completer now creates candidates with `complete=false`, so accepting a completion yields `print` / `java.` with no auto-space; whether to add a space is left to the user.
@@ -171,7 +179,7 @@ All notable changes to LuaJavaNE will be documented in this file.
 ### Added
 - **Multi-platform Release**: Linux x86_64, Linux ARM64, macOS ARM64 pre-built packages
 - **version.properties**: single source of truth for project version/metadata
-- **Examples**: `examples/hello.lua`, `examples/async.lua`, `examples/clac.lua`
+- **Examples**: `examples/hello.lua`, `examples/async.lua`, `examples/calc.lua`
 - **make release**: one-step packaging into `release/` directory
 - **helpRepl()**: separate REPL-specific help message
 - Cross-platform LuaRocks support via `LD_PRELOAD` + `LUA_PATH`/`LUA_CPATH` detection
@@ -190,7 +198,7 @@ All notable changes to LuaJavaNE will be documented in this file.
 ## [2.2.1] - 2026-06-18
 🎉 This is the 100th commit of the LuaJavaNE project.
 ### Added
-- **Examples**: `examples/hello.lua` (basic interop), `examples/async.lua` (Agent v2), `examples/clac.lua` (ClacArray)
+- **Examples**: `examples/hello.lua` (basic interop), `examples/async.lua` (Agent v2), `examples/calc.lua` (CalcArray)
 - **make release**: one-step packaging of `luajava.so`, `luajava.jar`, `luaj.sh`, examples, and docs into `release/`
 - `lualibjava_internal.h`: added missing `<pthread.h>` and complete forward declarations for all exported functions
 - `CHANGELOG.md` documenting all milestones from v1.0.0 to v2.2.1
@@ -204,8 +212,8 @@ All notable changes to LuaJavaNE will be documented in this file.
 ### Added
 - **Cross-platform LuaRocks support**: `luaj.sh` now auto-detects LUA_PATH/LUA_CPATH via pkg-config, lua5.4, or common paths (Termux, Linux, macOS, Homebrew, MacPorts)
 - **Agent v2 async API**: `java.runAsync()`, `java.runAsyncObj()`, `java.getObject()` with thread-pool execution and Promise-based result passing
-- **ClacArray batch operations**: `clac.array(n)` creates native double arrays, `clac.batch_add/sub/mul/div/sin` operate in pure C memory (83x faster than Lua table loops)
-- Full `cmath` functions in `clac`: `erf`, `tgamma`, `lgamma`, `exp2`, `log2`, `hypot`, `atan2`, `copysign`, `nextafter`, etc.
+- **CalcArray batch operations**: `calc.array(n)` creates native double arrays, `calc.batch_add/sub/mul/div/sin` operate in pure C memory (83x faster than Lua table loops)
+- Full `cmath` functions in `calc`: `erf`, `tgamma`, `lgamma`, `exp2`, `log2`, `hypot`, `atan2`, `copysign`, `nextafter`, etc.
 - `LuaAgent` thread pool with daemon threads, auto-shutdown on `LuaRuntime.close()`
 - `LuaRuntime` now implements `AutoCloseable` for try-with-resources
 - `AsyncRunner` scoring-based overload resolution for constructors and methods
@@ -229,13 +237,13 @@ All notable changes to LuaJavaNE will be documented in this file.
 ### Added
 - Multi-thread async Java calls with `java.runAsync()` (worker threads, Promise results)
 - `AsyncRunner.runStatic` for reflective Java method invocation
-- Clac high-performance math library: basic arithmetic, trigonometric, hyperbolic, random, constants
+- Calc high-performance math library: basic arithmetic, trigonometric, hyperbolic, random, constants
 - `make test` runs JUnit suite (AllTests, PromiseTest, AsyncTest)
 - REPL enhanced: `--version` shows C compiler info, `--help` detailed usage, `copyright`/`credits`/`license` commands
 
 ### Changed
 - Moved from `Lua5.4.8/` flat structure to modular `native/`, `java/`, `lua/` directories
-- Custom Lua libraries (`java`, `clac`) now registered via `lua_custom_init.c` instead of patching `linit.c`
+- Custom Lua libraries (`java`, `calc`) now registered via `lua_custom_init.c` instead of patching `linit.c`
 
 ### Fixed
 - `LuaRuntime.compile()` crash on x86_64 (partially, known issue remaining)
@@ -250,4 +258,4 @@ All notable changes to LuaJavaNE will be documented in this file.
 - REPL with JLine, history, expression evaluation
 - Promise/await coroutine model for async
 - `store/fetch/deleteStore` C-side global cache
-- Clac math library (basic operations)
+- Calc math library (basic operations)

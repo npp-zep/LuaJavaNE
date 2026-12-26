@@ -6,7 +6,7 @@ import java.lang.ref.Cleaner;
  * 代表一个已编译的 Lua 函数，可在 Java 中调用。
  * 使用后应调用 {@link #destroy()} 释放本机资源；未调用时由 {@link Cleaner} 兜底。
  */
-public class LuaFunctionObj {
+public class LuaFunctionObj implements AutoCloseable {
     private static final Cleaner CLEANER = Cleaner.create();
 
     private long statePtr; // 指向 lua_State* 的指针
@@ -73,4 +73,10 @@ public class LuaFunctionObj {
     // ---------- native methods ----------
     private native Object[] callMultipleNative(Object... args);
     private static native void releaseNative(long statePtr, int ref);
+
+    /** 等价于 {@link #destroy()}，便于 try-with-resources。 */
+    @Override
+    public void close() {
+        destroy();
+    }
 }

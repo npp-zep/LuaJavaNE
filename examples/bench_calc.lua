@@ -1,4 +1,4 @@
-local clac = require("clac")
+local calc = require("calc")
 local math = require("math")
 local iterations = 500000
 
@@ -6,9 +6,9 @@ print("=== 计算性能对比(500000次) ===")
 
 local start = os.clock()
 for i = 1, iterations do
-    local _ = clac.add(i, 0.5)
+    local _ = calc.add(i, 0.5)
 end
-print("clac.add:", string.format("%.6f", os.clock() - start), "s")
+print("calc.add:", string.format("%.6f", os.clock() - start), "s")
 
 start = os.clock()
 for i = 1, iterations do
@@ -24,6 +24,6 @@ print("math.sin:", string.format("%.6f", os.clock() - start), "s")
 
 start = os.clock()
 for i = 1, iterations do
-    local _ = clac.sin(i)
+    local _ = calc.sin(i)
 end
-print("clac.sin:", string.format("%.6f", os.clock() - start), "s")
+print("calc.sin:", string.format("%.6f", os.clock() - start), "s")

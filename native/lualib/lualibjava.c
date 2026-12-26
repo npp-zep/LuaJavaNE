@@ -2383,13 +2383,6 @@ static int java_yield(lua_State* L) {
     return 0;
 }
 
-static int java_agent_exec(lua_State* L) {
-    int funcRef = (int)luaL_checkinteger(L, 1);
-    lua_rawgeti(L, LUA_REGISTRYINDEX, funcRef);
-    lua_call(L, 0, 1);
-    return 0;
-}
-
 static int java_complete(lua_State* L) {
     int id = (int)luaL_checkinteger(L, 1);
     int nargs = lua_gettop(L) - 1;
@@ -2700,7 +2693,6 @@ static const luaL_Reg javalib[] = {
     {"listall",     java_listall},
     {"deleteStore", java_deleteStore},
     {"cleanup",     java_cleanup},
-    {"__agent_exec", java_agent_exec},
     {"runAsync",    java_runAsync},
     {"runAsyncObj", java_runAsyncObj},
     {"getObject",   java_getObject},
@@ -2721,7 +2713,7 @@ jobject java_get_obj(lua_State* L, int idx) {
 }
 
 // 把 Java 相关 userdata 还原为底层对象，返回一个新的局部引用（调用方负责 DeleteLocalRef）。
-// 非 Java userdata（如 clac 数组）返回 NULL。
+// 非 Java userdata（如 calc 数组）返回 NULL。
 jobject java_ud_to_object(lua_State* L, int idx) {
     JNIEnv* env = getEnv();
     jobject obj = NULL;

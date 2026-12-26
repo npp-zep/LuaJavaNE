@@ -65,11 +65,25 @@ add.destroy(); // 释放本机引用
 | `LuaFunctionObj compile(String)` | 编译 chunk；返回 `LuaFunctionObj` |
 | `Object callFunction(String, Object...)` | 调用全局函数，返回第一个值 |
 | `Object[] callFunctionMultiple(String, Object...)` | 调用全局函数，返回全部值 |
+| `Object[] eval(String, Object...)` | 执行一段代码并返回全部返回值，参数经 `...` 传入 |
+| `LuaFunctionObj getFunction(String)` | 取全局函数；不存在/不是函数返回 `null`（见第 6 章） |
+| `LuaTable newTable()` | 新建空 table 活引用（见 7.3） |
 | `void setGlobal(String, Object)` | 写入全局变量（见第 4 章） |
 | `String getGlobal(String)` | 读取全局变量并转为字符串 |
 | `Object getGlobalObject(String)` | 读取全局变量并保留原始类型（含 `LuaTable`/`LuaFunctionObj`） |
 | `void registerModule(Object)` | 注册 `@LuaModule`/`@LuaFunction` 注解对象（见第 5 章） |
 | `void close()` | 关闭本实例（`AutoCloseable`） |
+
+### 2.5 执行代码并取回返回值
+
+`doString` 不返回值；需要结果时用 `eval`：
+
+```java
+Object[] r = L.eval("local a, b = ...; return a * b, 'ok'", 6, 7);
+// r[0] = 42, r[1] = "ok"
+```
+
+`eval` 内部会编译并执行 chunk，完成后自动释放临时引用；语法错误抛 `LuaSyntaxError`，运行错误抛 `LuaRuntimeError`。
 
 
 ---
@@ -172,7 +186,14 @@ L.doString("print(math_mul(6, 7))");   // 输出 42
 
 ### 6.1 获取 Lua 函数引用
 
-`LuaRuntime.compile()` 返回的 `LuaFunctionObj` 代表一个已编译的 Lua 函数（可以是闭包）。
+`LuaRuntime.compile()` 返回的 `LuaFunctionObj` 代表一个已编译的 Lua 函数（可以是闭包）；如果只是取一个已存在的全局函数，直接用 `getFunction` 更简单：
+
+```java
+L.doString("function double(x) return x * 2 end");
+try (LuaFunctionObj fn = L.getFunction("double")) {
+    Object result = fn.call(21); // 42
+}
+```
 
 ```java
 LuaFunctionObj fn = L.compile("return function(x) return x * 2 end");
@@ -182,6 +203,8 @@ Object result = doubler.call(21); // 42
 fn.destroy();
 doubler.destroy();
 ```
+
+`LuaFunctionObj` 实现了 `AutoCloseable`，可以配合 try-with-resources 自动释放；`close()` 等价于 `destroy()`，两者都幂等。
 
 ### 6.2 调用 `LuaFunctionObj`
 
@@ -210,6 +233,8 @@ doubler.destroy();
 | `java.lang.Double` / `double`| `number`      |
 | `java.lang.Float` / `float`  | `number`      |
 | `java.lang.Boolean` / `boolean`| `boolean`   |
+| `com.luajava.LuaTable`  | `table`（还原为原表，活引用） |
+| `com.luajava.LuaFunctionObj` | `function`（还原为原函数） |
 | 其他对象                 | `userdata`（Java 对象代理；`Map`/`List` 额外带 table 语义） |
 
 ### 7.2 Lua → Java
@@ -258,6 +283,19 @@ t.destroy();                             // 用完释放注册表引用（幂等
 | `void destroy()` | 释放引用；未调用时由 `Cleaner` 兜底 |
 
 > `LuaTable` 与 `LuaFunctionObj` 一样会持有 `lua_State` 的引用计数：即使先 `L.close()`，状态也会等最后一个引用释放后才真正关闭。销毁后再调用 `get`/`put`/`size`/`keys` 会抛出 `IllegalStateException`。
+
+从 Java 新建 table 用 `L.newTable()`；把 `LuaTable` 再传回 Lua（`setGlobal` 或方法参数）会还原为原 table，而不是 Java userdata 代理：
+
+```java
+try (LuaTable t = L.newTable()) {
+    t.put("x", 7);
+    L.setGlobal("t", t);          // Lua 侧得到同一张 table
+    L.doString("t.x = t.x + 1");
+    System.out.println(t.get("x")); // 8
+}
+```
+
+`LuaTable` 也实现了 `AutoCloseable`，`close()` 等价于 `destroy()`。
 
 ### 7.4 把 Lua 函数作为参数传给 Java
 

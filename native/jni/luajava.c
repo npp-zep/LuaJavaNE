@@ -162,11 +162,33 @@ int push_luafunc_to_lua(lua_State* L, JNIEnv* env, jobject obj) {
     return 1;
 }
 
+// 将 LuaTable（持 Lua table 注册表引用）还原压入 Lua 栈，返回 1。
+// 用于 Java 侧把拿到的 LuaTable 再传回 Lua（setGlobal / 调用参数 / 写回容器）。
+static int push_luatable_to_lua(lua_State* L, JNIEnv* env, jobject obj) {
+    jclass cls = (*env)->GetObjectClass(env, obj);
+    jfieldID rf = (*env)->GetFieldID(env, cls, "ref", "I");
+    jint ref = (*env)->GetIntField(env, obj, rf);
+    (*env)->DeleteLocalRef(env, cls);
+    if (ref >= 0) lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
+    else lua_pushnil(L);
+    if (!lua_istable(L, -1)) { lua_pop(L, 1); lua_pushnil(L); }
+    return 1;
+}
+
 void push_java_arg(lua_State* L, JNIEnv* env, jobject arg) {
     if (arg == NULL) {
         lua_pushnil(L);
         return;
     }
+
+    // LuaTable -> 还原为原 Lua table（保持活引用，不是 Java userdata 代理）
+    jclass tblCls = (*env)->FindClass(env, "com/luajava/LuaTable");
+    if ((*env)->IsInstanceOf(env, arg, tblCls)) {
+        (*env)->DeleteLocalRef(env, tblCls);
+        push_luatable_to_lua(L, env, arg);
+        return;
+    }
+    (*env)->DeleteLocalRef(env, tblCls);
 
     // LuaFunctionObj -> 还原为原 Lua 函数（放回 Lua table / 容器时保持可调用）
     jclass fnCls = (*env)->FindClass(env, "com/luajava/LuaFunctionObj");

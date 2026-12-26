@@ -1,12 +1,12 @@
 # LuaJavaNE 内置模块文档
 
-本文档介绍 LuaJavaNE 提供的三个核心 C 扩展模块：`clac`（高性能数学计算）、`utils`（高精度时间工具）和 `gc`（Java 对象引用管理）。
+本文档介绍 LuaJavaNE 提供的三个核心 C 扩展模块：`calc`（高性能数学计算）、`utils`（高精度时间工具）和 `gc`（Java 对象引用管理）。
 
 ---
 
 ## 目录
 
-1. [clac —— 高性能数学计算库](#clac--高性能数学计算库)
+1. [calc —— 高性能数学计算库](#calc--高性能数学计算库)
    - [标量函数](#标量函数)
    - [批量数组运算](#批量数组运算)
    - [常量](#常量)
@@ -21,20 +21,20 @@
 
 ---
 
-## clac —— 高性能数学计算库
+## calc —— 高性能数学计算库
 
-`clac` 是一个完整的 C99 `<math.h>` 包装库，支持标量运算和批量数组运算。批量运算叠加三层加速：
+`calc` 是一个完整的 C99 `<math.h>` 包装库，支持标量运算和批量数组运算。批量运算叠加三层加速：
 
 - **手写 SIMD**（x86_64 AVX2 / arm64 NEON）：四则运算 `batch_add/sub/mul/div`
 - **Sleef 向量内核**（`Sleef_*d4_*avx2`）：数学函数，`batch_sqrt`/`batch_abs` 直接使用硬件指令
 - **OpenMP**：元素数 ≥ 4096 时自动多线程（`OMP_NUM_THREADS` 可调）
 
-未启用 Sleef（未找到 `sleef.h` + `libsleef`）或未启用 OpenMP 时自动回退标量/单线程，结果一致。
+未启用 Sleef（未找到 `sleef.h` + `libsleef`）或未启用 OpenMP 时自动回退标量/单线程，结果一致；两者都可在配置时显式关闭：`-DLUAJAVA_ENABLE_SLEEF=OFF`、`-DLUAJAVA_ENABLE_OPENMP=OFF`。
 
 ### 加载模块
 
 ~~~lua
-local clac = require("clac")
+local calc = require("calc")
 ~~~
 
 ---
@@ -45,130 +45,130 @@ local clac = require("clac")
 
 | 函数 | 说明 | 示例 |
 |------|------|------|
-| `clac.add(a, b)` | 加法 | `clac.add(3, 5)` → `8` |
-| `clac.sub(a, b)` | 减法 | `clac.sub(10, 3)` → `7` |
-| `clac.mul(a, b)` | 乘法 | `clac.mul(4, 6)` → `24` |
-| `clac.div(a, b)` | 除法 | `clac.div(15, 3)` → `5` |
+| `calc.add(a, b)` | 加法 | `calc.add(3, 5)` → `8` |
+| `calc.sub(a, b)` | 减法 | `calc.sub(10, 3)` → `7` |
+| `calc.mul(a, b)` | 乘法 | `calc.mul(4, 6)` → `24` |
+| `calc.div(a, b)` | 除法 | `calc.div(15, 3)` → `5` |
 
 #### 取整与绝对值
 
 | 函数 | 说明 | 示例 |
 |------|------|------|
-| `clac.abs(x)` / `clac.fabs(x)` | 绝对值 | `clac.abs(-3.14)` → `3.14` |
-| `clac.floor(x)` | 向下取整 | `clac.floor(3.9)` → `3` |
-| `clac.ceil(x)` | 向上取整 | `clac.ceil(3.1)` → `4` |
-| `clac.round(x)` | 四舍五入 | `clac.round(3.5)` → `4` |
-| `clac.trunc(x)` | 截断取整 | `clac.trunc(3.9)` → `3` |
-| `clac.rint(x)` | 四舍五入（银行家舍入） | `clac.rint(2.5)` → `2` |
-| `clac.nearbyint(x)` | 四舍五入（不引发异常） | `clac.nearbyint(3.5)` → `4` |
-| `clac.lrint(x)` | 四舍五入为整数 | `clac.lrint(3.14)` → `3` |
-| `clac.llrint(x)` | 四舍五入为长整数 | `clac.llrint(3.14)` → `3` |
+| `calc.abs(x)` / `calc.fabs(x)` | 绝对值 | `calc.abs(-3.14)` → `3.14` |
+| `calc.floor(x)` | 向下取整 | `calc.floor(3.9)` → `3` |
+| `calc.ceil(x)` | 向上取整 | `calc.ceil(3.1)` → `4` |
+| `calc.round(x)` | 四舍五入 | `calc.round(3.5)` → `4` |
+| `calc.trunc(x)` | 截断取整 | `calc.trunc(3.9)` → `3` |
+| `calc.rint(x)` | 四舍五入（银行家舍入） | `calc.rint(2.5)` → `2` |
+| `calc.nearbyint(x)` | 四舍五入（不引发异常） | `calc.nearbyint(3.5)` → `4` |
+| `calc.lrint(x)` | 四舍五入为整数 | `calc.lrint(3.14)` → `3` |
+| `calc.llrint(x)` | 四舍五入为长整数 | `calc.llrint(3.14)` → `3` |
 
 #### 极值
 
 | 函数 | 说明 | 示例 |
 |------|------|------|
-| `clac.min(x, y, ...)` | 返回最小值 | `clac.min(3, 1, 5)` → `1` |
-| `clac.max(x, y, ...)` | 返回最大值 | `clac.max(3, 1, 5)` → `5` |
-| `clac.fmax(x, y)` | 浮点数最大值 | `clac.fmax(3.1, 2.9)` → `3.1` |
-| `clac.fmin(x, y)` | 浮点数最小值 | `clac.fmin(3.1, 2.9)` → `2.9` |
+| `calc.min(x, y, ...)` | 返回最小值 | `calc.min(3, 1, 5)` → `1` |
+| `calc.max(x, y, ...)` | 返回最大值 | `calc.max(3, 1, 5)` → `5` |
+| `calc.fmax(x, y)` | 浮点数最大值 | `calc.fmax(3.1, 2.9)` → `3.1` |
+| `calc.fmin(x, y)` | 浮点数最小值 | `calc.fmin(3.1, 2.9)` → `2.9` |
 
 #### 幂、指数、对数
 
 | 函数 | 说明 | 示例 |
 |------|------|------|
-| `clac.pow(x, y)` | x 的 y 次幂 | `clac.pow(2, 3)` → `8` |
-| `clac.sqrt(x)` | 平方根 | `clac.sqrt(16)` → `4` |
-| `clac.cbrt(x)` | 立方根 | `clac.cbrt(27)` → `3` |
-| `clac.hypot(x, y)` | 欧几里得距离 | `clac.hypot(3, 4)` → `5` |
-| `clac.exp(x)` | e 的 x 次幂 | `clac.exp(1)` → `2.71828` |
-| `clac.exp2(x)` | 2 的 x 次幂 | `clac.exp2(3)` → `8` |
-| `clac.expm1(x)` | e^x - 1 | `clac.expm1(1e-8)` → `1e-8` |
-| `clac.log(x)` | 自然对数 | `clac.log(2.71828)` → `1` |
-| `clac.log(x, base)` | 指定底数的对数 | `clac.log(8, 2)` → `3` |
-| `clac.log10(x)` | 常用对数 | `clac.log10(100)` → `2` |
-| `clac.log2(x)` | 以 2 为底的对数 | `clac.log2(8)` → `3` |
-| `clac.log1p(x)` | log(1 + x) | `clac.log1p(1e-8)` → `1e-8` |
-| `clac.ilogb(x)` | 提取指数（整数） | `clac.ilogb(8)` → `3` |
-| `clac.logb(x)` | 提取指数（浮点数） | `clac.logb(8)` → `3` |
+| `calc.pow(x, y)` | x 的 y 次幂 | `calc.pow(2, 3)` → `8` |
+| `calc.sqrt(x)` | 平方根 | `calc.sqrt(16)` → `4` |
+| `calc.cbrt(x)` | 立方根 | `calc.cbrt(27)` → `3` |
+| `calc.hypot(x, y)` | 欧几里得距离 | `calc.hypot(3, 4)` → `5` |
+| `calc.exp(x)` | e 的 x 次幂 | `calc.exp(1)` → `2.71828` |
+| `calc.exp2(x)` | 2 的 x 次幂 | `calc.exp2(3)` → `8` |
+| `calc.expm1(x)` | e^x - 1 | `calc.expm1(1e-8)` → `1e-8` |
+| `calc.log(x)` | 自然对数 | `calc.log(2.71828)` → `1` |
+| `calc.log(x, base)` | 指定底数的对数 | `calc.log(8, 2)` → `3` |
+| `calc.log10(x)` | 常用对数 | `calc.log10(100)` → `2` |
+| `calc.log2(x)` | 以 2 为底的对数 | `calc.log2(8)` → `3` |
+| `calc.log1p(x)` | log(1 + x) | `calc.log1p(1e-8)` → `1e-8` |
+| `calc.ilogb(x)` | 提取指数（整数） | `calc.ilogb(8)` → `3` |
+| `calc.logb(x)` | 提取指数（浮点数） | `calc.logb(8)` → `3` |
 
 #### 三角函数
 
 | 函数 | 说明 | 示例 |
 |------|------|------|
-| `clac.sin(x)` | 正弦（弧度） | `clac.sin(1.57)` → `0.99999968` |
-| `clac.cos(x)` | 余弦（弧度） | `clac.cos(0)` → `1` |
-| `clac.tan(x)` | 正切（弧度） | `clac.tan(0.7854)` → `1` |
-| `clac.asin(x)` | 反正弦 | `clac.asin(1)` → `1.5708` |
-| `clac.acos(x)` | 反余弦 | `clac.acos(0)` → `1.5708` |
-| `clac.atan(x)` | 反正切 | `clac.atan(1)` → `0.7854` |
-| `clac.atan2(y, x)` | 带象限的反正切 | `clac.atan2(1, 1)` → `0.7854` |
+| `calc.sin(x)` | 正弦（弧度） | `calc.sin(1.57)` → `0.99999968` |
+| `calc.cos(x)` | 余弦（弧度） | `calc.cos(0)` → `1` |
+| `calc.tan(x)` | 正切（弧度） | `calc.tan(0.7854)` → `1` |
+| `calc.asin(x)` | 反正弦 | `calc.asin(1)` → `1.5708` |
+| `calc.acos(x)` | 反余弦 | `calc.acos(0)` → `1.5708` |
+| `calc.atan(x)` | 反正切 | `calc.atan(1)` → `0.7854` |
+| `calc.atan2(y, x)` | 带象限的反正切 | `calc.atan2(1, 1)` → `0.7854` |
 
 #### 双曲函数
 
 | 函数 | 说明 |
 |------|------|
-| `clac.sinh(x)` | 双曲正弦 |
-| `clac.cosh(x)` | 双曲余弦 |
-| `clac.tanh(x)` | 双曲正切 |
-| `clac.asinh(x)` | 反双曲正弦 |
-| `clac.acosh(x)` | 反双曲余弦 |
-| `clac.atanh(x)` | 反双曲正切 |
+| `calc.sinh(x)` | 双曲正弦 |
+| `calc.cosh(x)` | 双曲余弦 |
+| `calc.tanh(x)` | 双曲正切 |
+| `calc.asinh(x)` | 反双曲正弦 |
+| `calc.acosh(x)` | 反双曲余弦 |
+| `calc.atanh(x)` | 反双曲正切 |
 
 #### 特殊函数
 
 | 函数 | 说明 |
 |------|------|
-| `clac.erf(x)` | 误差函数 |
-| `clac.erfc(x)` | 互补误差函数 |
-| `clac.tgamma(x)` | Gamma 函数 |
-| `clac.lgamma(x)` | Gamma 函数的自然对数 |
+| `calc.erf(x)` | 误差函数 |
+| `calc.erfc(x)` | 互补误差函数 |
+| `calc.tgamma(x)` | Gamma 函数 |
+| `calc.lgamma(x)` | Gamma 函数的自然对数 |
 
 #### 浮点操作
 
 | 函数 | 说明 |
 |------|------|
-| `clac.copysign(x, y)` | 复制 y 的符号到 x |
-| `clac.fmod(x, y)` | 浮点数取模 |
-| `clac.remainder(x, y)` | IEEE 754 余数 |
-| `clac.nextafter(x, y)` | 向 y 方向的下一个可表示数 |
-| `clac.fma(x, y, z)` | 融合乘加 (x * y + z) |
-| `clac.fdim(x, y)` | 正差 (max(x-y, 0)) |
-| `clac.nan(tag)` | 生成 NaN |
-| `clac.modf(x)` | 分解为整数和小数部分 |
-| `clac.frexp(x)` | 分解为尾数和指数 |
-| `clac.ldexp(x, exp)` | 乘以 2 的 exp 次幂 |
-| `clac.scalbn(x, exp)` | 乘以 FLT_RADIX 的 exp 次幂 |
-| `clac.remquo(x, y)` | 余数并返回商 |
+| `calc.copysign(x, y)` | 复制 y 的符号到 x |
+| `calc.fmod(x, y)` | 浮点数取模 |
+| `calc.remainder(x, y)` | IEEE 754 余数 |
+| `calc.nextafter(x, y)` | 向 y 方向的下一个可表示数 |
+| `calc.fma(x, y, z)` | 融合乘加 (x * y + z) |
+| `calc.fdim(x, y)` | 正差 (max(x-y, 0)) |
+| `calc.nan(tag)` | 生成 NaN |
+| `calc.modf(x)` | 分解为整数和小数部分 |
+| `calc.frexp(x)` | 分解为尾数和指数 |
+| `calc.ldexp(x, exp)` | 乘以 2 的 exp 次幂 |
+| `calc.scalbn(x, exp)` | 乘以 FLT_RADIX 的 exp 次幂 |
+| `calc.remquo(x, y)` | 余数并返回商 |
 
 #### 分类函数
 
 | 函数 | 说明 | 返回值 |
 |------|------|--------|
-| `clac.isfinite(x)` | 是否为有限数 | boolean |
-| `clac.isinf(x)` | 是否为无穷大 | boolean |
-| `clac.isnan(x)` | 是否为 NaN | boolean |
-| `clac.isnormal(x)` | 是否为正规数 | boolean |
-| `clac.signbit(x)` | 符号位是否为负 | boolean |
+| `calc.isfinite(x)` | 是否为有限数 | boolean |
+| `calc.isinf(x)` | 是否为无穷大 | boolean |
+| `calc.isnan(x)` | 是否为 NaN | boolean |
+| `calc.isnormal(x)` | 是否为正规数 | boolean |
+| `calc.signbit(x)` | 符号位是否为负 | boolean |
 
 #### 角度转换
 
 | 函数 | 说明 | 示例 |
 |------|------|------|
-| `clac.deg(x)` | 弧度转角度 | `clac.deg(3.14159)` → `180` |
-| `clac.rad(x)` | 角度转弧度 | `clac.rad(180)` → `3.14159` |
+| `calc.deg(x)` | 弧度转角度 | `calc.deg(3.14159)` → `180` |
+| `calc.rad(x)` | 角度转弧度 | `calc.rad(180)` → `3.14159` |
 
 ---
 
 ### 批量数组运算
 
-`clac` 提供了 `ClacArray` 类型，用于在 C 内存中存储连续的双精度浮点数数组，支持 SIMD + OpenMP 加速的批量运算。
+`calc` 提供了 `CalcArray` 类型，用于在 C 内存中存储连续的双精度浮点数数组，支持 SIMD + OpenMP 加速的批量运算。
 
 #### 创建数组
 
 ~~~lua
 -- 创建指定大小的数组（初始化为 0）
-local a = clac.array(10000)
+local a = calc.array(10000)
 
 -- 访问和修改元素
 a[1] = 3.14
@@ -180,81 +180,81 @@ print(#a)    -- 10000
 
 #### 批量运算函数
 
-所有批量函数都返回一个新的 `ClacArray`，原数组不变。
+所有批量函数都返回一个新的 `CalcArray`，原数组不变。
 
 **四则运算（手工 SIMD 优化）**
 
 | 函数 | 说明 |
 |------|------|
-| `clac.batch_add(a, b)` | 逐元素加法 |
-| `clac.batch_sub(a, b)` | 逐元素减法 |
-| `clac.batch_mul(a, b)` | 逐元素乘法 |
-| `clac.batch_div(a, b)` | 逐元素除法 |
+| `calc.batch_add(a, b)` | 逐元素加法 |
+| `calc.batch_sub(a, b)` | 逐元素减法 |
+| `calc.batch_mul(a, b)` | 逐元素乘法 |
+| `calc.batch_div(a, b)` | 逐元素除法 |
 
 **一元函数（Sleef SIMD 加速）**
 
 ~~~lua
-clac.batch_abs(a)       -- 绝对值
-clac.batch_floor(a)     -- 向下取整
-clac.batch_ceil(a)      -- 向上取整
-clac.batch_round(a)     -- 四舍五入
-clac.batch_trunc(a)     -- 截断
-clac.batch_rint(a)      -- 银行家舍入
-clac.batch_nearbyint(a) -- 四舍五入
-clac.batch_sqrt(a)      -- 平方根
-clac.batch_cbrt(a)      -- 立方根
-clac.batch_exp(a)       -- 指数
-clac.batch_exp2(a)      -- 2 的幂
-clac.batch_expm1(a)     -- e^x - 1
-clac.batch_log(a)       -- 自然对数
-clac.batch_log10(a)     -- 常用对数
-clac.batch_log2(a)      -- 以 2 为底的对数
-clac.batch_log1p(a)     -- log(1 + x)
-clac.batch_sin(a)       -- 正弦
-clac.batch_cos(a)       -- 余弦
-clac.batch_tan(a)       -- 正切
-clac.batch_asin(a)      -- 反正弦
-clac.batch_acos(a)      -- 反余弦
-clac.batch_atan(a)      -- 反正切
-clac.batch_sinh(a)      -- 双曲正弦
-clac.batch_cosh(a)      -- 双曲余弦
-clac.batch_tanh(a)      -- 双曲正切
-clac.batch_asinh(a)     -- 反双曲正弦
-clac.batch_acosh(a)     -- 反双曲余弦
-clac.batch_atanh(a)     -- 反双曲正切
-clac.batch_erf(a)       -- 误差函数
-clac.batch_erfc(a)      -- 互补误差函数
-clac.batch_tgamma(a)    -- Gamma 函数
-clac.batch_lgamma(a)    -- 对数 Gamma
-clac.batch_logb(a)      -- 提取指数
-clac.batch_deg(a)       -- 弧度转角度
-clac.batch_rad(a)       -- 角度转弧度
+calc.batch_abs(a)       -- 绝对值
+calc.batch_floor(a)     -- 向下取整
+calc.batch_ceil(a)      -- 向上取整
+calc.batch_round(a)     -- 四舍五入
+calc.batch_trunc(a)     -- 截断
+calc.batch_rint(a)      -- 银行家舍入
+calc.batch_nearbyint(a) -- 四舍五入
+calc.batch_sqrt(a)      -- 平方根
+calc.batch_cbrt(a)      -- 立方根
+calc.batch_exp(a)       -- 指数
+calc.batch_exp2(a)      -- 2 的幂
+calc.batch_expm1(a)     -- e^x - 1
+calc.batch_log(a)       -- 自然对数
+calc.batch_log10(a)     -- 常用对数
+calc.batch_log2(a)      -- 以 2 为底的对数
+calc.batch_log1p(a)     -- log(1 + x)
+calc.batch_sin(a)       -- 正弦
+calc.batch_cos(a)       -- 余弦
+calc.batch_tan(a)       -- 正切
+calc.batch_asin(a)      -- 反正弦
+calc.batch_acos(a)      -- 反余弦
+calc.batch_atan(a)      -- 反正切
+calc.batch_sinh(a)      -- 双曲正弦
+calc.batch_cosh(a)      -- 双曲余弦
+calc.batch_tanh(a)      -- 双曲正切
+calc.batch_asinh(a)     -- 反双曲正弦
+calc.batch_acosh(a)     -- 反双曲余弦
+calc.batch_atanh(a)     -- 反双曲正切
+calc.batch_erf(a)       -- 误差函数
+calc.batch_erfc(a)      -- 互补误差函数
+calc.batch_tgamma(a)    -- Gamma 函数
+calc.batch_lgamma(a)    -- 对数 Gamma
+calc.batch_logb(a)      -- 提取指数
+calc.batch_deg(a)       -- 弧度转角度
+calc.batch_rad(a)       -- 角度转弧度
 ~~~
 
 **二元函数（Sleef SIMD 加速）**
 
 ~~~lua
-clac.batch_pow(a, b)       -- 幂运算
-clac.batch_atan2(a, b)     -- 带象限的反正切
-clac.batch_hypot(a, b)     -- 欧几里得距离
-clac.batch_copysign(a, b)  -- 复制符号
-clac.batch_fmod(a, b)      -- 取模
-clac.batch_remainder(a, b) -- IEEE 754 余数
-clac.batch_nextafter(a, b) -- 下一个可表示数
-clac.batch_fmax(a, b)      -- 逐元素最大值
-clac.batch_fmin(a, b)      -- 逐元素最小值
-clac.batch_fdim(a, b)      -- 逐元素正差
+calc.batch_pow(a, b)       -- 幂运算
+calc.batch_atan2(a, b)     -- 带象限的反正切
+calc.batch_hypot(a, b)     -- 欧几里得距离
+calc.batch_copysign(a, b)  -- 复制符号
+calc.batch_fmod(a, b)      -- 取模
+calc.batch_remainder(a, b) -- IEEE 754 余数
+calc.batch_nextafter(a, b) -- 下一个可表示数
+calc.batch_fmax(a, b)      -- 逐元素最大值
+calc.batch_fmin(a, b)      -- 逐元素最小值
+calc.batch_fdim(a, b)      -- 逐元素正差
 ~~~
 
 #### 性能示例
 
 ~~~lua
-local clac = require("clac")
+local calc = require("calc")
 
 -- 创建两个大数组
 local size = 1000000
-local a = clac.array(size)
-local b = clac.array(size)
+local a = calc.array(size)
+local b = calc.array(size)
 
 -- 填充数据
 for i = 1, size do
@@ -263,8 +263,8 @@ for i = 1, size do
 end
 
 -- 批量运算（SIMD 加速，比 Lua 循环快 83 倍）
-local c = clac.batch_add(a, b)
-local d = clac.batch_sin(c)
+local c = calc.batch_add(a, b)
+local d = calc.batch_sin(c)
 ~~~
 
 ---
@@ -273,27 +273,27 @@ local d = clac.batch_sin(c)
 
 | 函数 | 说明 | 值 |
 |------|------|-----|
-| `clac.pi()` | 圆周率 π | 3.1415926535898 |
-| `clac.e()` | 自然常数 e | 2.7182818284590 |
+| `calc.pi()` | 圆周率 π | 3.1415926535898 |
+| `calc.e()` | 自然常数 e | 2.7182818284590 |
 
 ---
 
 ### 随机数
 
-`clac` 使用 **xoshiro256** 高质量伪随机数生成器。
+`calc` 使用 **xoshiro256** 高质量伪随机数生成器。
 
 ~~~lua
 -- 初始化种子（使用当前时间）
-clac.seed()
+calc.seed()
 
 -- 生成 [0, 1) 之间的随机浮点数
-local r = clac.random()
+local r = calc.random()
 
 -- 生成 [1, max] 之间的随机整数
-local n = clac.random(100)
+local n = calc.random(100)
 
 -- 生成 [min, max] 之间的随机整数
-local m = clac.random(10, 20)
+local m = calc.random(10, 20)
 ~~~
 
 ---
@@ -618,7 +618,7 @@ print("清理后引用数:", gc.count())
 
 | 模块 | 性能特点 |
 |------|----------|
-| **clac** | 标量函数与标准 C 库相当；批量运算使用 SIMD（AVX/SSE），比纯 Lua 循环快 10-83 倍 |
+| **calc** | 标量函数与标准 C 库相当；批量运算使用 SIMD（AVX/SSE），比纯 Lua 循环快 10-83 倍 |
 | **utils** | 时间函数纳秒级精度，系统调用开销约 100ns；休眠函数精度受系统调度限制 |
 | **gc** | 引用操作使用哈希表存储，O(1) 查找；弱引用使用 JNI 弱全局引用，无额外 GC 开销 |
 
@@ -626,7 +626,7 @@ print("清理后引用数:", gc.count())
 
 ## 跨平台支持
 
-| 平台 | clac | utils | gc |
+| 平台 | calc | utils | gc |
 |------|------|-------|-----|
 | Linux (x86_64) | ✅ SIMD (AVX/SSE) | ✅ clock_gettime | ✅ |
 | Linux (ARM64) | ✅ SIMD (NEON) | ✅ clock_gettime | ✅ |
@@ -644,4 +644,4 @@ print("清理后引用数:", gc.count())
 - [Sleef SIMD 库](https://sleef.org/)
 
 ---
-*本文档对应 LuaJavaNE 版本 2.5.1。*
+*本文档对应 LuaJavaNE v2.5.1 及之后的未发布改动。*

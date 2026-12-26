@@ -17,7 +17,7 @@ LuaJavaNE/
 │   └── lua-5.4.8/
 ├── native/                   # C 代码
 │   ├── jni/                  # JNI 桥接
-│   └── lualib/               # 自定义 Lua 库（java / clac / async / utils / gc）
+│   └── lualib/               # 自定义 Lua 库（java / calc / async / utils / gc）
 ├── java/src/com/luajava/     # Java 源码
 ├── test/                     # JUnit 测试
 ├── lib/                      # 第三方 jar
@@ -85,11 +85,12 @@ java -Dluajava.library.path=./luajava.so -jar luajava.jar
 LuaRuntime L = new LuaRuntime();
 L.doString("function add(a, b) return a + b end");
 Object result = L.callFunction("add", 3, 5); // 8
+Object[] values = L.eval("local a, b = ...; return a + b", 2, 3); // values[0] == 5
 
-LuaFunctionObj fn = L.compile("return function(x) return x * 2 end");
-LuaFunctionObj doubler = (LuaFunctionObj) fn.call();
-doubler.call(21); // 42
-fn.destroy(); doubler.destroy();
+L.doString("function double(x) return x * 2 end");
+try (LuaFunctionObj doubler = L.getFunction("double")) {
+    doubler.call(21); // 42
+}
 L.close();
 ~~~
 
@@ -113,11 +114,11 @@ class MyMath {
 }
 ~~~
 
-~~~lua
+~~~java
 LuaRuntime L = new LuaRuntime();
 L.registerModule(new MyMath());
-L.doString("print(math_add(3, 5))");      -- 8
-L.doString("print(math_multiply(6, 7))"); -- 42
+L.doString("print(math_add(3, 5))");      // 8
+L.doString("print(math_multiply(6, 7))"); // 42
 ~~~
 
 ### 动态代理
@@ -192,7 +193,18 @@ print(obj:length())               -- 5
 
 - 标量：`string`、`number`、`boolean`、`char` 等按类型提示自动匹配。
 - Java 对象/数组：直接传 userdata，底层登记到参数对象池并以对象 id 传递，任务结束后自动释放；会按目标形参类型做赋值检查。
-- `table` / `function` 不能作为异步参数，会被字符串化或转成空字符串。
+- `function` 与非末尾 `table` 不能作为异步参数；末尾的 `table` 会被当作任务选项（如 `{timeout=ms}`）。
+
+### 任务超时
+
+异步任务默认超时 300 秒，可在参数末尾传 `{timeout=毫秒}` 覆盖（`0` 表示不超时）：
+
+~~~lua
+java.runAsync(id, "java.lang.Thread", "sleep", 10000, {timeout=5000})
+~~~
+
+超时后任务被取消，`checkPromise` / `await` / `onComplete` 收到
+`Task timeout after 5000 MILLISECONDS`。
 
 ### 多返回值
 
@@ -277,28 +289,28 @@ while coroutine.status(co) ~= "dead" do java.yield(5) end
 
 ---
 
-## Clac 高性能数学库
+## Calc 高性能数学库
 
-clac 模块提供了完整的 C 标准数学函数，以及批量数组运算（83 倍加速）。
+calc 模块提供了完整的 C 标准数学函数，以及批量数组运算（83 倍加速）。
 
 ### 基本用法
 
 ~~~lua
-local clac = require("clac")
-print(clac.pi())            -- 3.1415926535898
-print(clac.sin(1.57))       -- 0.99999968293183
-print(clac.erf(1.0))        -- 0.84270079294971
-print(clac.tgamma(5.0))     -- 24.0
+local calc = require("calc")
+print(calc.pi())            -- 3.1415926535898
+print(calc.sin(1.57))       -- 0.99999968293183
+print(calc.erf(1.0))        -- 0.84270079294971
+print(calc.tgamma(5.0))     -- 24.0
 ~~~
 
-### 批量运算（ClacArray）
+### 批量运算（CalcArray）
 
 ~~~lua
-local a = clac.array(10000)
-local b = clac.array(10000)
+local a = calc.array(10000)
+local b = calc.array(10000)
 -- 填充数据...
-local c = clac.batch_add(a, b)  -- 直接在 C 内存中完成，比 Lua 表循环快 83 倍
-local d = clac.batch_sin(a)     -- 逐元素求正弦
+local c = calc.batch_add(a, b)  -- 直接在 C 内存中完成，比 Lua 表循环快 83 倍
+local d = calc.batch_sin(a)     -- 逐元素求正弦
 ~~~
 
 ### 支持的批量函数
@@ -494,6 +506,7 @@ luaj -h                 # 帮助
 | java.promise() | 创建异步 Promise |
 | java.runAsync(id, class, method, args...) | 异步调用静态方法 |
 | java.runAsyncObj(id, obj, method, args...) | 异步调用实例方法 |
+| java.runAsync(..., {timeout=ms}) | 设置任务超时（默认 300 秒，`0` 不超时） |
 | java.checkPromise(id) | 轮询 Promise 结果 |
 | java.onComplete(id, callback) | 注册完成回调（事件驱动） |
 | java.complete(id, value) | 手动完成一个 Promise |
@@ -507,17 +520,17 @@ luaj -h                 # 帮助
 | java.deleteStore(key) | 删除跨状态存储键 |
 | java.cleanup() | 清空跨状态存储的全部键值 |
 
-### Lua 侧 clac 库
+### Lua 侧 calc 库
 
 | 函数 | 说明 |
 |------|------|
-| clac.array(n) | 创建 ClacArray |
-| clac.pi() / clac.e() | 数学常量 |
-| clac.sin(x) / clac.cos(x) / ... | 标量数学函数 |
-| clac.batch_add(a, b) / batch_sub(...) | 批量四则运算 |
-| clac.batch_sin(a) / batch_cos(a) / ... | 批量一元函数 |
-| clac.batch_pow(a, b) / batch_atan2(a, b) / ... | 批量二元函数 |
-| clac.random() / clac.seed() | 随机数生成 |
+| calc.array(n) | 创建 CalcArray |
+| calc.pi() / calc.e() | 数学常量 |
+| calc.sin(x) / calc.cos(x) / ... | 标量数学函数 |
+| calc.batch_add(a, b) / batch_sub(...) | 批量四则运算 |
+| calc.batch_sin(a) / batch_cos(a) / ... | 批量一元函数 |
+| calc.batch_pow(a, b) / batch_atan2(a, b) / ... | 批量二元函数 |
+| calc.random() / calc.seed() | 随机数生成 |
 
 ### Lua 侧 utils 库
 
@@ -554,8 +567,14 @@ luaj -h                 # 帮助
 
 可选依赖（缺失时自动回退，不影响构建）：
 
-- **OpenMP** — `clac` 批量运算多线程（GCC 自带 `libgomp`）
-- **Sleef** — `clac` 批量数学的 AVX2 向量内核（需同时具备 `sleef.h` 与 `libsleef`，`-DLUAJAVA_ENABLE_SLEEF=OFF` 可关闭）
+- **OpenMP** — `calc` 批量运算多线程（GCC 自带 `libgomp`；`-DLUAJAVA_ENABLE_OPENMP=OFF` 可关闭）
+- **Sleef** — `calc` 批量数学的 AVX2 向量内核（需同时具备 `sleef.h` 与 `libsleef`；`-DLUAJAVA_ENABLE_SLEEF=OFF` 可关闭）
+
+两者都是可选编译项，默认开启但检测不到就自动回退；如需彻底不引入对应依赖，可在配置时显式关闭：
+
+~~~bash
+cmake -B build -DLUAJAVA_ENABLE_SLEEF=OFF -DLUAJAVA_ENABLE_OPENMP=OFF
+~~~
 
 ~~~bash
 git clone https://github.com/npp-zep/LuaJavaNE.git
@@ -585,9 +604,9 @@ make test   # 运行测试
 
 ### 异步 API
 
-- Lua 侧未暴露取消和超时参数；底层默认超时 300 秒。
+- 超时通过参数末尾 `{timeout=毫秒}` 设置（默认 300 秒，`0` 不超时）；Lua 侧暂未暴露任务取消接口。
 - 对象参数通过参数对象池传递，任务结束由 `AsyncRunner` 释放；若线程池直接拒绝任务（`AbortPolicy`），引用可能残留到进程结束（极端边界）。
-- `table` / `function` 不能作为异步参数；会被字符串化或转成空字符串。
+- `function` 与非末尾 `table` 不能作为异步参数；末尾 `table` 按任务选项处理。
 - `java.await` 失败时返回 `E:` 后的错误文本而不是抛出异常；非协程环境等待未完成任务会报 `attempt to yield from outside a coroutine`。
 - `onComplete` 回调运行在工作线程，必须快速返回；耗时操作应再次 `runAsync`。
 
