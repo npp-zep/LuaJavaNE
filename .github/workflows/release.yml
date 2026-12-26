@@ -164,6 +164,12 @@ jobs:
             exit 1
           fi
 
+          # 幂等处理：若已存在同 tag 的 release，先删除再重建。
+          # --cleanup-tag=false 保留 tag 本身，避免重推 tag 时被连带删除。
+          if gh release view ${{ github.ref_name }} >/dev/null 2>&1; then
+            gh release delete ${{ github.ref_name }} --yes --cleanup-tag=false
+          fi
+
           gh release create ${{ github.ref_name }} $ASSETS \
             --title "LuaJavaNE ${{ steps.get_version.outputs.VERSION }}" \
             --generate-notes
