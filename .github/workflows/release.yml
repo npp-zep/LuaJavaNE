@@ -71,26 +71,28 @@ jobs:
       # 预先配置 CMake 并校验特性是否真的被找到。
       # make release 不再 clean，会复用这里的 build/ 缓存；Makefile 里也会通过
       # 环境变量把同样开关传给 cmake，双保险。
-      # 注意：EXTRA_ARGS 用 bash 数组传递，避免带空格的 -DOpenMP_C_FLAGS 被拆词。
+      # 注意：macOS runner 的 /bin/bash 是 3.2，set -u 下空数组 "${arr[@]}" 会报
+      # unbound variable，因此这里不用数组，改为 if/else 两个显式 cmake 调用。
       - name: Configure CMake
         run: |
           set -euo pipefail
-          EXTRA_ARGS=()
-          if [ "$RUNNER_OS" = "macOS" ] && [ "${{ matrix.variant.omp }}" = "ON" ]; then
-            LIBOMP_PREFIX="$(brew --prefix libomp)"
-            EXTRA_ARGS+=(
-              "-DOpenMP_C_FLAGS=-Xpreprocessor -fopenmp -I${LIBOMP_PREFIX}/include"
-              "-DOpenMP_C_LIB_NAMES=omp"
-              "-DOpenMP_omp_LIBRARY=${LIBOMP_PREFIX}/lib/libomp.dylib"
-            )
-          fi
           mkdir -p build
           cd build
-          cmake -DPROJECT_VERSION=$(grep '^PROJECT_VERSION' ../version.properties | cut -d'=' -f2 | tr -d ' ') \
-            -DLUAJAVA_ENABLE_SLEEF=${{ matrix.variant.sleef }} \
-            -DLUAJAVA_ENABLE_OPENMP=${{ matrix.variant.omp }} \
-            "${EXTRA_ARGS[@]}" \
-            .. 2>&1 | tee ../cmake-configure.log
+          if [ "$RUNNER_OS" = "macOS" ] && [ "${{ matrix.variant.omp }}" = "ON" ]; then
+            LIBOMP_PREFIX="$(brew --prefix libomp)"
+            cmake -DPROJECT_VERSION=$(grep '^PROJECT_VERSION' ../version.properties | cut -d'=' -f2 | tr -d ' ') \
+              -DLUAJAVA_ENABLE_SLEEF=${{ matrix.variant.sleef }} \
+              -DLUAJAVA_ENABLE_OPENMP=${{ matrix.variant.omp }} \
+              "-DOpenMP_C_FLAGS=-Xpreprocessor -fopenmp -I${LIBOMP_PREFIX}/include" \
+              "-DOpenMP_C_LIB_NAMES=omp" \
+              "-DOpenMP_omp_LIBRARY=${LIBOMP_PREFIX}/lib/libomp.dylib" \
+              .. 2>&1 | tee ../cmake-configure.log
+          else
+            cmake -DPROJECT_VERSION=$(grep '^PROJECT_VERSION' ../version.properties | cut -d'=' -f2 | tr -d ' ') \
+              -DLUAJAVA_ENABLE_SLEEF=${{ matrix.variant.sleef }} \
+              -DLUAJAVA_ENABLE_OPENMP=${{ matrix.variant.omp }} \
+              .. 2>&1 | tee ../cmake-configure.log
+          fi
           cd ..
 
           if [ "${{ matrix.variant.sleef }}" = "ON" ]; then
