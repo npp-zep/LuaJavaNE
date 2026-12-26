@@ -19,6 +19,19 @@ jobs:
             arch: aarch64
           - os: macos-latest
             arch: arm64
+        variant:
+          - name: full
+            suffix: ""
+            sleef: "ON"
+            omp: "ON"
+          - name: sleef
+            suffix: "-sleef"
+            sleef: "ON"
+            omp: "OFF"
+          - name: omp
+            suffix: "-omp"
+            sleef: "OFF"
+            omp: "ON"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -36,6 +49,57 @@ jobs:
           cc --version | head -1
           cmake --version | head -1
 
+      - name: Install Sleef (if requested)
+        if: matrix.variant.sleef == 'ON'
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            sudo apt-get update
+            sudo apt-get install -y libsleef-dev
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            brew install sleef
+          fi
+
+      - name: Install OpenMP for macOS (if requested)
+        if: matrix.variant.omp == 'ON' && runner.os == 'macOS'
+        run: brew install libomp
+
+      # 预先配置 CMake，把 variant 的开关写入缓存，并校验特性是否真的被找到。
+      # 注意：此步骤依赖 Makefile 复用已存在的 build/ 目录（CMake 会保留缓存中的
+      # LUAJAVA_ENABLE_SLEEF / LUAJAVA_ENABLE_OPENMP）。若 Makefile 每次清空 build/，
+      # 需要改为通过 CMAKE_ARGS 之类的环境变量把选项传进 make release。
+      - name: Configure CMake
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = "macOS" ] && [ "${{ matrix.variant.omp }}" = "ON" ]; then
+            LIBOMP_PREFIX="$(brew --prefix libomp)"
+            cmake -B build \
+              -DLUAJAVA_ENABLE_SLEEF=${{ matrix.variant.sleef }} \
+              -DLUAJAVA_ENABLE_OPENMP=${{ matrix.variant.omp }} \
+              -DOpenMP_C_FLAGS="-Xpreprocessor -fopenmp -I${LIBOMP_PREFIX}/include" \
+              -DOpenMP_omp_LIBRARY="${LIBOMP_PREFIX}/lib/libomp.dylib" \
+              2>&1 | tee cmake-configure.log
+          else
+            cmake -B build \
+              -DLUAJAVA_ENABLE_SLEEF=${{ matrix.variant.sleef }} \
+              -DLUAJAVA_ENABLE_OPENMP=${{ matrix.variant.omp }} \
+              2>&1 | tee cmake-configure.log
+          fi
+
+          if [ "${{ matrix.variant.sleef }}" = "ON" ]; then
+            grep -q "Sleef enabled" cmake-configure.log || {
+              echo "::error::Sleef was requested (variant=${{ matrix.variant.name }}) but CMake did not find it"
+              exit 1
+            }
+          fi
+          if [ "${{ matrix.variant.omp }}" = "ON" ]; then
+            grep -q "OpenMP found" cmake-configure.log || {
+              echo "::error::OpenMP was requested (variant=${{ matrix.variant.name }}) but CMake did not find it"
+              exit 1
+            }
+          fi
+        env:
+          JAVA_HOME: ${{ env.JAVA_HOME }}
+
       - name: Build Release
         run: make release
         env:
@@ -50,12 +114,12 @@ jobs:
           fi
 
           cd release
-          tar czf ../luajavane-${VERSION}-${{ runner.os }}-${{ matrix.arch }}.tar.gz *
+          tar czf ../luajavane-${VERSION}-${{ runner.os }}-${{ matrix.arch }}${{ matrix.variant.suffix }}.tar.gz *
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: luajavane-${{ runner.os }}-${{ matrix.arch }}
+          name: luajavane-${{ runner.os }}-${{ matrix.arch }}${{ matrix.variant.suffix }}
           path: luajavane-*.tar.gz
 
   publish:
