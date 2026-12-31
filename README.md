@@ -153,6 +153,15 @@ for _, w in ipairs(warnings) do print("[warn] " .. w) end
 
 > JAR 通过独立的 `URLClassLoader`（父加载器为应用类加载器）加载，因此 classpath 中已有的同名类优先（会在加载时给出 `shadowed` 告警），且 JVM 无法卸载已加载的类；同一路径重复 `java.load` 不会生效。仅 `java.load` 能访问的类，其 `getResource`/`ServiceLoader`（TCCL）仍然看不到 JAR 内资源。
 
+也可以在**启动时**注入 JAR（在 `LuaRuntime` 创建前加入类加载器），多个路径用逗号分隔：
+
+~~~bash
+./luaj.sh --lib "libs/a.jar,libs/b.jar" script.lua
+./luaj.sh --lib "libs/a.jar" -e "print(java.import('demo.Greeter').hi('lua'))"
+~~~
+
+`--lib` 只注册 JAR/classes 目录，不解压本地库；路径不存在时直接报错退出（退出码 1）。需要 `.so` 的 JAR 请在脚本内使用 `java.load(path, {natives=true})`。
+
 ---
 
 ## Agent v2 异步 API（多线程）

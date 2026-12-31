@@ -48,6 +48,14 @@ print(Greeter.hi("lua"))
   - `java.load failed: java.io.IOException: path not found: /abs/nope.jar`
   - `java.load failed: java.io.IOException: not a jar/zip file: /abs/foo.txt`
 
+命令行也可以用 `--lib` 在解释器启动前注入 JAR（逗号分隔，路径可为 JAR 或 classes 目录）：
+
+```bash
+./luaj.sh --lib "libs/a.jar,libs/b.jar" script.lua
+```
+
+`--lib` 只注册类路径，不解压 JAR 内本地库；需要 `.so` 时仍用脚本内的 `java.load(path, {natives=true})`。
+
 #### 2.1.1 加载带本地库的 JAR
 
 很多 JNI 库把 `.so` / `.dylib` / `.dll` 一并打进 JAR，并在类里调用 `System.loadLibrary("foo")`。默认不会处理，需要显式打开：

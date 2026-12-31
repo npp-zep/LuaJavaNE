@@ -10,12 +10,52 @@ public class LuaJMain {
     static final String URL = System.getProperty("luajava.url", "https://github.com/npp-zep/LuaJavaNE");
 
     public static void main(String[] args) {
-        if (args.length == 0) { try { repl(); } catch (IOException e) { System.err.println(e.getMessage()); } return; }
-        String arg = args[0];
-        if (arg.equals("-e") && args.length >= 2) { execString(args[1]); }
+        // --lib 必须在 LuaRuntime 创建前处理：先把 JAR 加入 JarLoader 的类加载器
+        java.util.List<String> libs = new java.util.ArrayList<>();
+        int i = 0;
+        while (i < args.length) {
+            if (args[i].equals("--lib")) {
+                if (i + 1 >= args.length) {
+                    System.err.println("luaj: --lib requires a comma-separated list of JAR/directory paths");
+                    System.exit(2);
+                }
+                addLibs(libs, args[i + 1]);
+                i += 2;
+            } else if (args[i].startsWith("--lib=")) {
+                addLibs(libs, args[i].substring("--lib=".length()));
+                i++;
+            } else {
+                break;
+            }
+        }
+        loadLibraries(libs);
+
+        String[] rest = java.util.Arrays.copyOfRange(args, i, args.length);
+        if (rest.length == 0) { try { repl(); } catch (IOException e) { System.err.println(e.getMessage()); } return; }
+        String arg = rest[0];
+        if (arg.equals("-e") && rest.length >= 2) { execString(rest[1]); }
         else if (arg.equals("-v") || arg.equals("--version")) { version(); }
         else if (arg.equals("-h") || arg.equals("--help")) { help(); }
-        else { execFile(args[0], java.util.Arrays.copyOfRange(args, 1, args.length)); }
+        else { execFile(rest[0], java.util.Arrays.copyOfRange(rest, 1, rest.length)); }
+    }
+
+    static void addLibs(java.util.List<String> libs, String list) {
+        for (String p : list.split(",")) {
+            String path = p.trim();
+            if (!path.isEmpty()) libs.add(path);
+        }
+    }
+
+    static void loadLibraries(java.util.List<String> libs) {
+        for (String path : libs) {
+            try {
+                JarLoader.load(path);
+            } catch (IOException e) {
+                System.err.println("luaj: cannot load library " + path + ": " + e.getMessage());
+                System.exit(1);
+            }
+            for (String w : JarLoader.drainWarnings()) System.err.println("[LuaJavaNE] warning: " + w);
+        }
     }
 
     static void version() {
@@ -77,6 +117,9 @@ public class LuaJMain {
         System.out.println();
         System.out.println("Options:");
         System.out.println("  -e <code>       execute Lua code");
+        System.out.println("  --lib <a.jar,b.jar>");
+        System.out.println("                  load JARs/directories before the Lua runtime starts");
+        System.out.println("                  (comma separated; paths are resolved by the JAR loader)");
         System.out.println("  -v, --version   print version information");
         System.out.println("  -h, --help      show this help");
         System.out.println();
@@ -88,6 +131,7 @@ public class LuaJMain {
         System.out.println();
         System.out.println("Examples:");
         System.out.println("  luaj -e \"print(1+1)\"");
+        System.out.println("  luaj --lib \"libs/a.jar,libs/b.jar\" -e \"print(java.import('demo.Greeter').hi('lua'))\"");
         System.out.println("  luaj my_script.lua");
         System.out.println("  luaj -v");
         System.out.println();

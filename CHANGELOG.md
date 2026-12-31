@@ -5,6 +5,7 @@ All notable changes to LuaJavaNE will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- **CLI `--lib`**: `luaj --lib "a.jar,classes-dir"` registers JARs/directories with the shared `JarLoader` before the Lua runtime is created, so scripts can `java.import` those classes immediately. Comma-separated; a missing/invalid path aborts with exit code 1. Native libraries are not extracted by `--lib` (use `java.load(path, {natives=true})` for that).
 - **Java-side API conveniences**: `LuaRuntime.eval(code, args...)` executes a chunk and returns all values, `getFunction(name)` returns a global function (or `null`), and `newTable()` creates an empty live `LuaTable`. `LuaTable` / `LuaFunctionObj` now implement `AutoCloseable` (`close()` == `destroy()`), and passing a `LuaTable` back through `setGlobal` or call arguments restores the original Lua table instead of wrapping it as a Java userdata proxy.
 - **Async task timeout exposed**: `java.runAsync` / `java.runAsyncObj` accept a trailing options table `{timeout=<milliseconds>}`, mapped to `LuaAgent.submitTaskFuture(task, timeout, MILLISECONDS)`. Omitting it keeps the existing 300-second default; `timeout=0` disables the limit. A timed-out task completes with `E:Task timeout after N MILLISECONDS`.
 
