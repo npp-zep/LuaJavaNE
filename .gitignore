@@ -22,6 +22,7 @@ Review.md
 TODO.md
 *.log
 hs_err_*.log
+.devx/
 
 # 备份
 native/lualib/patches/

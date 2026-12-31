@@ -5,7 +5,9 @@
 **Lua 5.4.8 + Java 双向互调引擎**。在 Lua 里直接调用任何 Java 类库，在 Java 里执行 Lua 脚本。  
 支持异步多线程（轮询/回调双模式）、动态代理、批量高性能数学运算，架构清晰，升级 Lua 仅需替换目录。
 
-> 完整 API 文档见 `docs/` 目录：[APIs.md](docs/APIs.md) · [AgentV2.md](docs/AgentV2.md) · [Java4Lua.md](docs/Java4Lua.md) · [Lua4Java.md](docs/Lua4Java.md)
+> 完整 API 文档见 `docs/` 目录：[APIs.md](docs/APIs.md) · [AgentV2.md](docs/AgentV2.md) · [Java4Lua.md](docs/Java4Lua.md) · [Lua4Java.md](docs/Lua4Java.md) · [inner_func.md](docs/inner_func.md)
+>
+> 当前版本 v2.6.0，变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
@@ -13,18 +15,24 @@
 
 ~~~
 LuaJavaNE/
-├── lua/                      # Lua 官方源码（解压即用，无需任何修改）
+├── lua/                      # Lua 内核源码（自研 Lua 5.4.8，Lua.org/PUC-Rio，非官方发行）
 │   └── lua-5.4.8/
 ├── native/                   # C 代码
 │   ├── jni/                  # JNI 桥接
 │   └── lualib/               # 自定义 Lua 库（java / calc / async / utils / gc）
-├── java/src/com/luajava/     # Java 源码
+├── java/src/com/luajava/     # Java 源码（含 exception/ 与 AsyncRunner 等）
 ├── test/                     # JUnit 测试
-├── lib/                      # 第三方 jar
+├── lib/                      # 第三方 jar（jline.jar、junit-standalone.jar）
 ├── docs/                     # 文档
 ├── examples/                 # 示例脚本
+├── release/                  # make release 产物（tar.gz 内容）
+├── out/                      # make 编译产物（.class，make test 产出 TestBridge）
 ├── CMakeLists.txt            # C 构建配置
-├── Makefile                  # 主构建文件
+├── Makefile                  # 主构建文件（all / test / ninja / release / clean / info）
+├── version.properties        # 版本号与 JDK 要求
+├── CHANGELOG.md              # 变更记录
+├── select_jdk.sh             # JDK 探测脚本
+├── luajava.jar              # Java 端构建产物
 └── luaj.sh                   # 启动脚本
 ~~~
 
@@ -48,19 +56,37 @@ make ninja    # 需要安装 ninja-build
 ./luaj.sh
 ~~~
 
-### 下载 Release
-
-从 Releases 下载 luajava.jar 和 luajava.so，放在同一目录：
+运行测试套件（JUnit，编译 `test/` 到 `out/` 并执行全部测试类）：
 
 ~~~bash
-java -Dluajava.library.path=./luajava.so -jar luajava.jar
+make test
+~~~
+
+### 下载 Release
+
+每个 Release 按平台与特性变体提供 9 个 tar.gz 包，例如 `luajavane-2.6.0-Linux-aarch64.tar.gz`（full）、`-sleef.tar.gz`（仅 Sleef）、`-omp.tar.gz`（仅 OpenMP），平台为 Linux x86_64 / Linux aarch64 / macOS arm64。解压后直接用包内脚本启动：
+
+~~~bash
+tar xzf luajavane-2.6.0-Linux-x86_64.tar.gz -C luajavane-2.6.0
+cd luajavane-2.6.0
+./luaj.sh -v            # 版本信息
+./luaj.sh               # 交互式 REPL
+./luaj.sh script.lua    # 执行脚本
+~~~
+
+包内含 `luajava.jar`、`luajava.so`（macOS 为 `luajava.dylib`）、`luaj.sh`、`select_jdk.sh`、`lib/`、`docs/`、`examples/` 与 `version.properties`。
+
+也可以手工以 Java 类入口启动（`luajava.jar` 没有 Main-Class 清单，不能 `java -jar`）：
+
+~~~bash
+java -Dluajava.library.path=./luajava.so -cp luajava.jar:lib/jline.jar com.luajava.LuaJMain -v
 ~~~
 
 ---
 
 ## 升级 Lua 版本
 
-本项目 Lua 源码完全保持原样，不进行任何修改。升级到新版本只需两步：
+`lua/lua-5.4.8` 是自研 Lua 5.4.8 内核的完整源码树（`src/` 下约 60 个 .c/.h，不是官方 Lua 发行目录），本项目对其**不做任何修改**，仅外层 `native/` 与 `java/` 做互调。升级到新版本只需两步：
 
 1. 删除旧版本目录：
    ~~~bash
@@ -73,7 +99,7 @@ java -Dluajava.library.path=./luajava.so -jar luajava.jar
    tar xzf lua-5.5.0.tar.gz -C lua/
    ~~~
 
-构建系统会自动识别 lua/lua-* 目录，无需改动任何代码或配置。
+构建系统（CMakeLists.txt 的 `GLOB LUA_DIRS lua/lua-*`）会自动识别 `lua/lua-*` 目录并取第一个，无需改动任何代码或配置；若新版本的 API/宏有变，需同步核对 `native/` 里的调用。
 
 ---
 
@@ -140,7 +166,7 @@ local Greeter = java.import("demo.Greeter")
 print(Greeter.hi("lua"))
 ~~~
 
-也接受散装 class 目录（`java.load("build/classes")`）与多个路径（`java.load("a.jar", "b.jar")`）。加载失败会抛出 Lua 错误，信息包含具体原因。
+也接受散装 class 目录（如 test 夹具编译目录 `java.load("out")`，需先运行 `make test`）与多个路径（`java.load("a.jar", "b.jar")`）。加载失败会抛出 Lua 错误，信息包含具体原因。
 
 若 JAR 依赖自带的本地库（`.so` / `.dylib` / `.dll`），把选项表放在参数末尾：
 
@@ -173,9 +199,12 @@ Agent v2 提供强大的异步执行能力，所有任务在后台线程池中�
 ~~~lua
 local id = java.promise()
 java.runAsync(id, "java.lang.Integer", "parseInt", "42")
-repeat local done, result = java.checkPromise(id) until done
+local done, result
+repeat done, result = java.checkPromise(id) until done
 print(result)  -- 42
 ~~~
+
+> 注意：`local` 必须写在 `repeat` 之前。写成 `repeat local done, result = ... until done` 时变量作用域只到 `until`，循环后读不到结果（得 `nil`）。
 
 ### 实例方法异步调用
 
@@ -184,7 +213,8 @@ local String = java.import("java.lang.String")
 local s = String:new("Hello World")
 local id = java.promise()
 java.runAsyncObj(id, s, "length")
-repeat local done, result = java.checkPromise(id) until done
+local done, result
+repeat done, result = java.checkPromise(id) until done
 print(result)  -- 11
 ~~~
 
@@ -193,7 +223,8 @@ print(result)  -- 11
 ~~~lua
 local id = java.promise()
 java.runAsync(id, "java.lang.String", "new", "Hello")
-repeat local done, oid = java.checkPromise(id) until done
+local done, oid
+repeat done, oid = java.checkPromise(id) until done
 local obj = java.getObject(oid)   -- 获取 userdata
 print(obj:length())               -- 5
 ~~~
@@ -225,7 +256,8 @@ java.runAsync(id, "java.lang.Thread", "sleep", 10000, {timeout=5000})
 local s = String:new("a,b,c")
 local id = java.promise(true)
 java.runAsyncObj(id, s, "split", ",")
-repeat local done, a, b, c = java.checkPromise(id) until done
+local done, a, b, c
+repeat done, a, b, c = java.checkPromise(id) until done
 print(a, b, c)  -- a   b   c
 ~~~
 
@@ -246,10 +278,10 @@ local ok, err = pcall(function() return obj:riskyMethod() end)
 -- err 形如: Java exception in riskyMethod: java.lang.IllegalStateException: detail
 ~~~
 
-同步调用（Java 侧）的错误则抛出结构化异常，全部继承 `RuntimeException`，对既有
+同步调用（Java 侧）的错误则抛出结构化异常，全部继承 `LuaJavaException`（其本身继承 `RuntimeException`），对既有
 `catch (RuntimeException)` 完全向后兼容：
 
-- `LuaRuntimeError` —— Lua 执行期错误
+- `LuaRuntimeError` —— Lua 执行期错误（含关闭后访问 `LuaRuntime`：`LuaRuntimeError: LuaRuntime has been closed`）
 - `LuaSyntaxError` —— Lua 编译期语法错误（`LuaRuntimeError` 的子类）
 - `JavaInvocationError` —— Lua 调用已注册 Java 方法失败
 - `TypeConversionError` —— Lua ⇄ Java 参数类型转换失败
@@ -331,14 +363,17 @@ local d = calc.batch_sin(a)     -- 逐元素求正弦
 | 分类 | 函数 |
 |------|------|
 | 四则运算 | batch_add, batch_sub, batch_mul, batch_div |
+| 取整/绝对值 | batch_abs, batch_floor, batch_ceil, batch_round, batch_trunc, batch_rint, batch_nearbyint |
 | 三角函数 | batch_sin, batch_cos, batch_tan, batch_asin, batch_acos, batch_atan |
 | 双曲函数 | batch_sinh, batch_cosh, batch_tanh, batch_asinh, batch_acosh, batch_atanh |
-| 指数对数 | batch_exp, batch_exp2, batch_expm1, batch_log, batch_log10, batch_log2, batch_log1p |
-| 取整 | batch_floor, batch_ceil, batch_round, batch_trunc, batch_rint |
-| 特殊函数 | batch_erf, batch_erfc, batch_tgamma, batch_lgamma |
-| 其他 | batch_sqrt, batch_cbrt, batch_pow, batch_atan2, batch_hypot |
+| 指数对数 | batch_exp, batch_exp2, batch_expm1, batch_log, batch_log10, batch_log2, batch_log1p, batch_logb |
+| 特殊/角度 | batch_erf, batch_erfc, batch_tgamma, batch_lgamma, batch_deg, batch_rad |
+| 一元其他 | batch_sqrt, batch_cbrt |
+| 二元 | batch_pow, batch_atan2, batch_hypot, batch_copysign, batch_fmod, batch_remainder, batch_nextafter, batch_fmax, batch_fmin, batch_fdim |
 
-批量运算在数组长度 ≥ 4096 时自动启用 OpenMP 多线程（`OMP_NUM_THREADS` 可调）；四则运算走硬件 SIMD（x86 AVX2 4 宽 / ARM64 NEON 2 宽 / SSE2 回退），数学函数按平台做函数级选择：x86 全部使用 Sleef `d4_*avx2`（4 宽），ARM64 仅三角/双曲/对数等使用 Sleef `d2_*advsimd`，`sqrt`/`pow`/`exp` 系走 libm + OpenMP（实测 2 宽向量化不划算），`batch_abs` 直接使用硬件指令；尾部元素与不支持的平台自动回退标量，结果一致。
+批量运算在数组长度 ≥ 4096 时自动启用 OpenMP 多线程；四则运算走硬件 SIMD（x86 AVX2 4 宽 / ARM64 NEON 2 宽 / SSE2 回退），数学函数按平台做函数级选择：x86 全部使用 Sleef `d4_*avx2`（4 宽），ARM64 仅三角/双曲/对数等使用 Sleef `d2_*advsimd`，`sqrt`/`pow`/`exp` 系走 libm + OpenMP（实测 2 宽向量化不划算），`batch_abs` 直接使用硬件指令；ARM64 上 `sin`/`cos`/`tan` 默认单线程（实测 4 线程比单线程慢），可用 `CALC_OMP_SEL_sin/cos/tan` 宏切回并行；尾部元素与不支持的平台自动回退标量，结果一致。
+
+基准脚本见 `examples/bench_calc.lua`（预热 3 次 + 7 次取 best，可用 `CALC_BENCH_N` / `CALC_BENCH_WARMUP` / `CALC_BENCH_REPS` 环境变量调）。
 
 ---
 
@@ -447,25 +482,30 @@ local weak_ref = gc.holdWeak(s)
 ## 命令行
 
 ~~~bash
-luaj                    # 启动交互式 REPL
-luaj script.lua         # 执行脚本文件
-luaj -e "print(1+1)"    # 执行一行代码
-luaj -v                 # 版本信息（含编译器版本）
-luaj -h                 # 帮助
+./luaj.sh                         # 启动交互式 REPL
+./luaj.sh script.lua              # 执行脚本文件
+./luaj.sh -e "print(1+1)"         # 执行一行代码
+./luaj.sh -v                      # 版本信息（含编译器版本）
+./luaj.sh -h                      # 帮助
+./luaj.sh --lib "a.jar,out" script.lua   # 启动前注入 JAR / classes 目录（逗号分隔）
 ~~~
 
-### REPL 快捷键
+脚本执行出错、`-e` 代码出错、脚本文件或 `--lib` 路径不存在时，退出码为 1（`--lib` 缺参数为 2）。
 
-| 快捷键 | 功能 |
-|--------|------|
-| ↑ ↓ | 在物理行间移动；到达首/末行后浏览历史 |
-| Ctrl+R | 搜索历史 |
-| 空行回车 | 提交多行语句块（单行完整语句回车即执行） |
-| \q | 退出 |
-| = 1+2 | 打印表达式结果 |
-| help / copyright / license | 查看信息 |
+### REPL 命令与快捷键
 
-多行输入时续行提示符为 `>> `，并按 Lua 关键字自动缩进；未闭合的字符串/括号会保持续行，Ctrl+C 放弃当前未提交的块。整块作为一条历史记录保存。
+| 输入 | 功能 |
+|------|------|
+| ↑ ↓ | 在缓冲区的物理行间移动；到达首/末行后浏览上一条/下一条历史 |
+| 回车 | 单行完整语句直接执行；多行语句块需空行确认提交；未闭合的括号/字符串保持续行 |
+| Ctrl+C | 放弃当前未提交的输入 |
+| `\q` / `\quit` | 退出 REPL |
+| `\h` / `\help` / `help` | REPL 帮助 |
+| `credits` | 作者与致谢信息 |
+| `license` | 显示许可证（读取 `LICENSE`） |
+| `= 1+2` | 打印表达式结果 |
+
+多行输入时续行提示符为 `>> `，并按 Lua 关键字自动缩进（只在语句块续行时缩进，不写进未闭合字符串/长括号）；整块作为一条历史记录保存。输入带点号的模块前缀（如 `string.s`）按模块函数名补全。
 
 ---
 
@@ -494,14 +534,22 @@ luaj -h                 # 帮助
 
 | 方法 | 说明 |
 |------|------|
-| LuaRuntime() | 创建 Lua 虚拟机 |
+| LuaRuntime() | 创建 Lua 虚拟机（实现 `AutoCloseable`） |
 | doString(script) | 执行 Lua 代码 |
 | doFile(path) | 执行 Lua 文件 |
+| eval(code, args...) | 执行一段代码并返回全部返回值（参数经 `...` 传入） |
 | callFunction(name, ...) | 调用全局函数，返回第一个值 |
 | callFunctionMultiple(name, ...) | 调用全局函数，返回所有值 |
-| compile(code) | 编译为 LuaFunctionObj |
-| registerModule(obj) | 注册带 @LuaModule 注解的对象 |
-| close() | 关闭虚拟机 |
+| compile(code) | 编译为 LuaFunctionObj（语法错误抛 `LuaSyntaxError`） |
+| getFunction(name) | 取全局函数；不存在/不是函数返回 `null` |
+| newTable() | 新建空 Lua table 活引用（`LuaTable`） |
+| setGlobal(name, value) | 写入全局变量 |
+| getGlobal(name) | 读取全局变量并转为字符串 |
+| getGlobalObject(name) | 读取全局变量并保留原始类型（含 `LuaTable`/`LuaFunctionObj`） |
+| registerModule(obj) | 注册带 `@LuaModule`/`@LuaFunction` 注解的对象 |
+| close() | 关闭虚拟机；关闭后再调用任何方法抛 `LuaRuntimeError: LuaRuntime has been closed` |
+
+`LuaTable` 与 `LuaFunctionObj` 同样实现 `AutoCloseable`（`close()` 等于 `destroy()`）。
 
 ### Lua 侧 java 库
 
@@ -516,7 +564,7 @@ luaj -h                 # 帮助
 | java.newArray("类型", 大小) | 创建 Java 数组 |
 | java.import("com.luajava.LuaTable") | Java 侧以 LuaTable 接收 Lua 表（活引用，见 docs/Java4Lua.md 第 8 节） |
 | 容器（Java 返回的 Map/List） | JavaTable 惰性容器：读取/遍历/写回/`#`，`l[#l+1]=v` 追加，可存 Lua 函数读回可调用 |
-| java.promise() | 创建异步 Promise |
+| java.promise() / java.promise(true) | 创建异步 Promise；传 `true` 时 `Object[]` 结果展开为多值 |
 | java.runAsync(id, class, method, args...) | 异步调用静态方法 |
 | java.runAsyncObj(id, obj, method, args...) | 异步调用实例方法 |
 | java.runAsync(..., {timeout=ms}) | 设置任务超时（默认 300 秒，`0` 不超时） |
@@ -576,26 +624,33 @@ luaj -h                 # 帮助
 
 ## 构建
 
-要求：JDK 17+、CMake 3.14+、GCC/Clang、pthread。
+要求：JDK 17+（提供 JNI `jni.h` 与 `libjvm`，且需设 `JAVA_HOME`）、CMake 3.14+（带 JNI 检查建议 3.24+；本机实际为 4.5.0）、GCC/Clang（本机 Clang 21.1.8，posix 线程模型，`pthread.h` 来自工具链）。
 
 可选依赖（缺失时自动回退，不影响构建）：
 
-- **OpenMP** — `calc` 批量运算多线程（GCC 自带 `libgomp`；`-DLUAJAVA_ENABLE_OPENMP=OFF` 可关闭）
-- **Sleef** — `calc` 批量数学的 AVX2 向量内核（需同时具备 `sleef.h` 与 `libsleef`；`-DLUAJAVA_ENABLE_SLEEF=OFF` 可关闭）
+- **OpenMP** — `calc` 批量运算多线程（`-DLUAJAVA_ENABLE_OPENMP=OFF` 可关闭）
+- **Sleef** — `calc` 批量数学的向量内核（需同时具备 `sleef.h` 与 `libsleef`；`-DLUAJAVA_ENABLE_SLEEF=OFF` 可关闭）
 
-两者都是可选编译项，默认开启但检测不到就自动回退；如需彻底不引入对应依赖，可在配置时显式关闭：
+两者默认开启，检测不到就自动回退标量/单线程；要彻底不引入，可通过 make 的环境变量或单独调用 cmake 显式关闭：
 
 ~~~bash
-cmake -B build -DLUAJAVA_ENABLE_SLEEF=OFF -DLUAJAVA_ENABLE_OPENMP=OFF
+LUAJAVA_ENABLE_SLEEF=OFF LUAJAVA_ENABLE_OPENMP=OFF make
+# 或单独重配构建目录（与 Makefile 的调用方式一致）：
+cd build && cmake -DPROJECT_VERSION=$(grep '^PROJECT_VERSION=' ../version.properties | cut -d'=' -f2) \
+    -DLUAJAVA_ENABLE_SLEEF=OFF -DLUAJAVA_ENABLE_OPENMP=OFF ..
 ~~~
 
 ~~~bash
 git clone https://github.com/npp-zep/LuaJavaNE.git
 cd LuaJavaNE
-make        # 标准构建
+make        # 标准构建（C + Java，产物 luajava.so 与 luajava.jar）
 # 或
-make ninja  # Ninja 快速构建
-make test   # 运行测试
+make ninja  # Ninja 快速构建（产物一样，C 构建在 build_ninja/）
+make test   # 运行 JUnit 测试套件
+make release        # 生成 ./release 发布包目录
+make release-clean  # 先 clean 再 release
+make clean          # 删掉 build/ out/ build_ninja/ luajava.jar release/
+make info           # 打印项目与工具链信息
 ~~~
 
 ---
@@ -674,4 +729,9 @@ git push origin feature/my-feature
 - **Sleef** — Boost Software License 1.0
 - **JUnit 5** — EPL-1.0（仅用于测试，不包含在发布包中）
 
+许可原文见根目录 `LICENSE`（REPL 里输 `license` 可直接看）。
+
 作者: npp-zep
+
+---
+*本文档对应 LuaJavaNE v2.6.0（`version.properties`），变更见 [CHANGELOG.md](CHANGELOG.md)。*
