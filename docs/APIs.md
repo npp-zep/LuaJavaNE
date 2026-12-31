@@ -25,9 +25,32 @@
 
 `calc` 是一个完整的 C99 `<math.h>` 包装库，支持标量运算和批量数组运算。批量运算叠加三层加速：
 
-- **手写 SIMD**（x86_64 AVX2 / arm64 NEON）：四则运算 `batch_add/sub/mul/div`
-- **Sleef 向量内核**（`Sleef_*d4_*avx2`）：数学函数，`batch_sqrt`/`batch_abs` 直接使用硬件指令
+- **硬件 SIMD 四则运算**：x86_64 AVX2（4 宽 double）、ARM64 NEON（2 宽 double）、SSE2 回退
+- **函数级 Sleef 选择**：x86_64 使用 `Sleef_*d4_*avx2`（4 宽）覆盖全部批量数学函数；ARM64 的 `d2_*advsimd` 只用于实测有收益的函数，`sqrt`/`pow`/`exp` 系改走 libm + OpenMP。`batch_abs` 直接使用硬件指令
 - **OpenMP**：元素数 ≥ 4096 时自动多线程（`OMP_NUM_THREADS` 可调）
+
+| 平台 | 四则运算 | 批量数学函数 |
+|---|---|---|
+| x86_64（编译 `-mavx2 -mfma`） | AVX2，4 宽 | Sleef AVX2，4 宽（全部函数） |
+| x86_64（仅 SSE2） | SSE2，2 宽 | 标量 libm |
+| ARM64 / AArch64 | NEON，2 宽 | 函数级选择，见下表 |
+| 其他 | 标量 | 标量 libm |
+
+ARM64 函数级选择依据（Termux/AArch64，N=1,000,000，`OMP_NUM_THREADS=4`，预热后 7 次 best）：
+
+| 函数 | 路径 | 实测（秒） |
+|---|---|---|
+| `sin`/`cos`/`tan`/`asin`/`acos`/`atan` | Sleef d2（`sin`/`cos`/`tan` 单线程） | `sin` 0.0137（Sleef 单线程） vs 0.0185（libm+OMP） |
+| `sinh`/`cosh`/`tanh`/反双曲 | Sleef d2 | 与三角函数同为多项式结构 |
+| `log`/`log10`/`log2`/`log1p` | Sleef d2 | 未单独实测，保留向量内核 |
+| `sqrt` | libm + OMP（`fsqrt`） | 0.0035 vs Sleef d2 0.0071 |
+| `pow` | libm + OMP | 0.0174 vs Sleef d2 0.0424（d2 分支多） |
+| `exp`/`exp2`/`expm1` | libm + OMP | 0.0109 vs Sleef d2 + OMP 0.0168 |
+| `cbrt`/`erf`/`erfc`/`tgamma`/`lgamma`/`atan2`/`hypot` | Sleef d2 | 未观测到负优化 |
+
+> ARM64 的 Sleef 向量宽度为 2（d2），`sqrt` 有硬件指令、`pow` 分支多，二者向量化不划算；x86 的 AVX2 为 4 宽，未观测到同类负优化，因此保持全部 Sleef 内核。基准脚本见 `examples/bench_calc.lua`（预热 3 次 + 7 次取 best）。
+
+ARM64 上 `sin`/`cos`/`tan` 默认**单线程**：Sleef d2 内核本身很快，实测 4 线程（0.0216s）反而慢于单线程（0.0137s），因此这三个函数绕过 OpenMP，其余函数仍按元素数并行。若目标设备上并行有收益，可把 `CALC_OMP_SEL_sin/cos/tan` 改回 `1` 后重新编译。
 
 未启用 Sleef（未找到 `sleef.h` + `libsleef`）或未启用 OpenMP 时自动回退标量/单线程，结果一致；两者都可在配置时显式关闭：`-DLUAJAVA_ENABLE_SLEEF=OFF`、`-DLUAJAVA_ENABLE_OPENMP=OFF`。
 

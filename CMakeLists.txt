@@ -267,6 +267,19 @@ if(USE_SLEEF)
     target_include_directories(luajava PRIVATE "${SLEEF_INCLUDE_DIR}")
     target_compile_definitions(luajava PRIVATE CALC_USE_SLEEF)
     target_link_libraries(luajava PRIVATE ${SLEEF_LIBRARY})
+    # 部分发行版的静态 libsleef 由 C++ 编译器构建，需要显式链接 C++ 运行库
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_C_COMPILER_ID STREQUAL "Clang")
+        if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+            target_link_libraries(luajava PRIVATE c++)
+        else()
+            target_link_libraries(luajava PRIVATE stdc++)
+        endif()
+    endif()
+    # 部分发行版的 Sleef 静态库启用了 tlfloat（四倍精度）支持，需要一并链接
+    find_library(TLFLOAT_LIBRARY NAMES tlfloat)
+    if(TLFLOAT_LIBRARY)
+        target_link_libraries(luajava PRIVATE ${TLFLOAT_LIBRARY})
+    endif()
 endif()
 
 target_link_libraries(luajava PRIVATE lua ${JNI_LIBRARIES} dl)
@@ -304,6 +317,35 @@ if(CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_C_COMPILER_ID STREQUAL "Clang")
     endif()
 endif()
 
+# ========== 8.1 ARM64：检测 Sleef AdvSIMD（NEON）向量 API ==========
+# 四则运算的 NEON 路径由编译选项保证，不依赖 Sleef；这里只检测 2 宽向量数学函数
+# 是否可用（Sleef_expd2_u10advsimd 等），不可用时批量数学自动回退标量 libm。
+set(USE_SLEEF_NEON FALSE)
+if(USE_SLEEF AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+    include(CheckCSourceCompiles)
+    set(CMAKE_REQUIRED_INCLUDES "${SLEEF_INCLUDE_DIR}")
+    set(CMAKE_REQUIRED_LIBRARIES "${SLEEF_LIBRARY}")
+    set(CMAKE_REQUIRED_FLAGS "-march=armv8-a+fp+simd")
+    check_c_source_compiles("
+        #include <arm_neon.h>
+        #include <sleef.h>
+        int main(void) {
+            float64x2_t v = vdupq_n_f64(1.0);
+            v = Sleef_expd2_u10advsimd(v);
+            return (int)vgetq_lane_f64(v, 0);
+        }" SLEEF_NEON_WORKS)
+    unset(CMAKE_REQUIRED_INCLUDES)
+    unset(CMAKE_REQUIRED_LIBRARIES)
+    unset(CMAKE_REQUIRED_FLAGS)
+    if(SLEEF_NEON_WORKS)
+        set(USE_SLEEF_NEON TRUE)
+        target_compile_definitions(luajava PRIVATE CALC_USE_SLEEF_NEON)
+        message(STATUS "Sleef NEON (AdvSIMD) vector API enabled")
+    else()
+        message(STATUS "Sleef AdvSIMD symbols unavailable; ARM batch math falls back to scalar libm")
+    endif()
+endif()
+
 # ========== 9. 打印构建信息 ==========
 message(STATUS "LuaJavaNE build configuration:")
 message(STATUS "  Version: ${PROJECT_VERSION}")
@@ -313,4 +355,5 @@ message(STATUS "  JNI include: ${JNI_INCLUDE_DIRS}")
 message(STATUS "  JNI libraries: ${JNI_LIBRARIES}")
 message(STATUS "  Dynamic library suffix: ${LIB_SUFFIX}")
 message(STATUS "  Sleef SIMD support: ${USE_SLEEF}")
+message(STATUS "  Sleef NEON support: ${USE_SLEEF_NEON}")
 message(STATUS "  OpenMP support: ${USE_OPENMP}")
