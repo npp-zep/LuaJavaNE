@@ -11,7 +11,25 @@ permissions:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
+        os:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+          - macos-latest
+        variant:
+          - name: full
+            suffix: ""
+            sleef: "ON"
+            omp: "ON"
+          - name: sleef
+            suffix: "-sleef"
+            sleef: "ON"
+            omp: "OFF"
+          - name: omp
+            suffix: "-omp"
+            sleef: "OFF"
+            omp: "ON"
         include:
           - os: ubuntu-latest
             arch: x86_64
@@ -36,26 +54,81 @@ jobs:
           cc --version | head -1
           cmake --version | head -1
 
+      - name: Install Sleef (if requested)
+        if: matrix.variant.sleef == 'ON'
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            sudo apt-get update
+            sudo apt-get install -y libsleef-dev
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            brew install sleef
+          fi
+
+      - name: Install OpenMP for macOS (if requested)
+        if: matrix.variant.omp == 'ON' && runner.os == 'macOS'
+        run: brew install libomp
+
+      # 预先配置 CMake 并校验特性是否真的被找到。
+      # make release 不再 clean，会复用这里的 build/ 缓存；Makefile 里也会通过
+      # 环境变量把同样开关传给 cmake，双保险。
+      # 注意：macOS runner 的 /bin/bash 是 3.2，set -u 下空数组 "${arr[@]}" 会报
+      # unbound variable，因此这里不用数组，改为 if/else 两个显式 cmake 调用。
+      - name: Configure CMake
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          cd build
+          if [ "$RUNNER_OS" = "macOS" ] && [ "${{ matrix.variant.omp }}" = "ON" ]; then
+            LIBOMP_PREFIX="$(brew --prefix libomp)"
+            cmake -DPROJECT_VERSION=$(grep '^PROJECT_VERSION' ../version.properties | cut -d'=' -f2 | tr -d ' ') \
+              -DLUAJAVA_ENABLE_SLEEF=${{ matrix.variant.sleef }} \
+              -DLUAJAVA_ENABLE_OPENMP=${{ matrix.variant.omp }} \
+              "-DOpenMP_C_FLAGS=-Xpreprocessor -fopenmp -I${LIBOMP_PREFIX}/include" \
+              "-DOpenMP_C_LIB_NAMES=omp" \
+              "-DOpenMP_omp_LIBRARY=${LIBOMP_PREFIX}/lib/libomp.dylib" \
+              .. 2>&1 | tee ../cmake-configure.log
+          else
+            cmake -DPROJECT_VERSION=$(grep '^PROJECT_VERSION' ../version.properties | cut -d'=' -f2 | tr -d ' ') \
+              -DLUAJAVA_ENABLE_SLEEF=${{ matrix.variant.sleef }} \
+              -DLUAJAVA_ENABLE_OPENMP=${{ matrix.variant.omp }} \
+              .. 2>&1 | tee ../cmake-configure.log
+          fi
+          cd ..
+
+          if [ "${{ matrix.variant.sleef }}" = "ON" ]; then
+            grep -q "Sleef enabled" cmake-configure.log || {
+              echo "::error::Sleef was requested (variant=${{ matrix.variant.name }}) but CMake did not find it"
+              exit 1
+            }
+          fi
+          if [ "${{ matrix.variant.omp }}" = "ON" ]; then
+            grep -q "OpenMP found" cmake-configure.log || {
+              echo "::error::OpenMP was requested (variant=${{ matrix.variant.name }}) but CMake did not find it"
+              exit 1
+            }
+          fi
+
       - name: Build Release
         run: make release
         env:
           JAVA_HOME: ${{ env.JAVA_HOME }}
+          LUAJAVA_ENABLE_SLEEF: ${{ matrix.variant.sleef }}
+          LUAJAVA_ENABLE_OPENMP: ${{ matrix.variant.omp }}
 
       - name: Create Release Archive
         run: |
-          # 获取版本号
           VERSION=$(grep '^PROJECT_VERSION' version.properties | cut -d'=' -f2 | tr -d ' ')
           if [ -z "$VERSION" ]; then
             VERSION=${GITHUB_REF_NAME#v}
           fi
 
           cd release
-          tar czf ../luajavane-${VERSION}-${{ runner.os }}-${{ matrix.arch }}.tar.gz *
+          tar czf ../luajavane-${VERSION}-${{ runner.os }}-${{ matrix.arch }}${{ matrix.variant.suffix }}.tar.gz *
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: luajavane-${{ runner.os }}-${{ matrix.arch }}
+          name: luajavane-${{ runner.os }}-${{ matrix.arch }}${{ matrix.variant.suffix }}
           path: luajavane-*.tar.gz
 
   publish:
@@ -89,6 +162,12 @@ jobs:
           if [ -z "$ASSETS" ]; then
             echo "No assets found to upload!"
             exit 1
+          fi
+
+          # 幂等处理：若已存在同 tag 的 release，先删除再重建。
+          # --cleanup-tag=false 保留 tag 本身，避免重推 tag 时被连带删除。
+          if gh release view ${{ github.ref_name }} >/dev/null 2>&1; then
+            gh release delete ${{ github.ref_name }} --yes --cleanup-tag=false
           fi
 
           gh release create ${{ github.ref_name }} $ASSETS \
