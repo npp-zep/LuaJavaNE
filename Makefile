@@ -97,6 +97,7 @@ test: all
 	     --select-class=com.luajava.TableBridgeTest \
 	     --select-class=com.luajava.TestBridgeTest \
 	     --select-class=com.luajava.JavaApiTest \
+	     --select-class=com.luajava.OverloadResolveTest \
 	     --select-class=com.luajava.ReplInputTest
 	@echo ""
 	@echo "All JUnit tests passed."

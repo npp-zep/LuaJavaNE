@@ -580,6 +580,20 @@ static void meta_put_method(JNIEnv* env, const char* key, jmethodID mid, jclass 
     pthread_mutex_unlock(&meta_mutex);
 }
 
+// 负条目：确认该“类名+方法名+参数形状+分派模式”在快速路径下没有匹配（只能走反射）。
+// 混合形状需要隐式提升时常常枚举完 4^nargs 个组合仍无解，若不记住这个结论，
+// 每次调用都会重新枚举一遍（每次失败还带一次 Java 异常抛出与清除）。
+static void meta_put_method_none(JNIEnv* env, const char* key) {
+    unsigned long h = meta_hash(key);
+    pthread_mutex_lock(&meta_mutex);
+    MetaCacheEntry* e = meta_find_locked(MC_METHOD, key, h);
+    if (!e) {
+        e = meta_insert_locked(env, MC_METHOD, key, h);
+        if (e) { e->mid = NULL; e->found = 0; }
+    }
+    pthread_mutex_unlock(&meta_mutex);
+}
+
 // 反射解析缓存：返回 Method/Constructor 的新 global 引用（调用方按原逻辑 DeleteGlobalRef）
 static jobject meta_get_reflect(JNIEnv* env, const char* key, jsize* count) {
     unsigned long h = meta_hash(key);
@@ -1440,55 +1454,24 @@ static int class_has_method(JNIEnv* env, jclass cls, const char* name) {
 }
 
 // ========== 类型推导辅助 ==========
-// ========== 恢复后的 get_possible_arg_types（原始逻辑 + static 修复） ==========
-static void get_possible_arg_types(char c, char** options, int* count) {
-    static char intOptions[4][32]    = {"I","D","J","Ljava/lang/Object;"};
-    static char doubleOptions[2][32] = {"D","Ljava/lang/Object;"};
-    static char stringOptions[3][32] = {"Ljava/lang/String;","Ljava/lang/Object;","C"};
-    static char boolOptions[2][32]   = {"Z","Ljava/lang/Object;"};
-    static char byteArrayOptions[1][32] = {"[B"};
-    static char objOptions[1][32]    = {"Ljava/lang/Object;"};
-    static char* optPtrs[4];  // static 确保指针生命周期
+// 按 Lua 值类型返回可尝试的形参类型候选表，返回候选个数。
+// 表本身是不可变的静态字符串数组，指针由调用方持有——枚举是递归的，若像旧实现那样
+// 用共享的 static 指针数组，第 2 个参数的递归会把父层正在遍历的候选列表覆盖掉，
+// 导致混合形状（如 (int, double)）永远试不到 (double, double)，只能掉到反射打分。
+static int get_possible_arg_types(char c, const char* const** options) {
+    static const char* const intOptions[]    = { "I", "D", "J", "Ljava/lang/Object;", NULL };
+    static const char* const doubleOptions[] = { "D", "Ljava/lang/Object;", NULL };
+    static const char* const stringOptions[] = { "Ljava/lang/String;", "Ljava/lang/Object;", "C", NULL };
+    static const char* const boolOptions[]   = { "Z", "Ljava/lang/Object;", NULL };
+    static const char* const objOptions[]    = { "Ljava/lang/Object;", NULL };
 
     switch (c) {
-        case 'I':
-            optPtrs[0] = intOptions[0];
-            optPtrs[1] = intOptions[1];
-            optPtrs[2] = intOptions[2];
-            optPtrs[3] = intOptions[3];
-            *options = (char*)optPtrs;
-            *count = 4;
-            break;
+        case 'I':           *options = intOptions;    return 4;
         case 'D':
-        case 'F':
-            optPtrs[0] = doubleOptions[0];
-            optPtrs[1] = doubleOptions[1];
-            *options = (char*)optPtrs;
-            *count = 2;
-            break;
-        case 'S':
-            optPtrs[0] = stringOptions[0];
-            optPtrs[1] = stringOptions[1];
-            optPtrs[2] = stringOptions[2];
-            *options = (char*)optPtrs;
-            *count = 3;
-            break;
-        case 'Z':
-            optPtrs[0] = boolOptions[0];
-            optPtrs[1] = boolOptions[1];
-            *options = (char*)optPtrs;
-            *count = 2;
-            break;
-        case 'A':
-            optPtrs[0] = objOptions[0];
-            *options = (char*)optPtrs;
-            *count = 1;
-            break;
-        default:
-            optPtrs[0] = objOptions[0];
-            *options = (char*)optPtrs;
-            *count = 1;
-            break;
+        case 'F':           *options = doubleOptions; return 2;
+        case 'S':           *options = stringOptions; return 3;
+        case 'Z':           *options = boolOptions;   return 2;
+        default:            *options = objOptions;    return 1;   // 'A' 与其它值都按引用尝试
     }
 }
 
@@ -1538,10 +1521,8 @@ static jmethodID try_method_combinations(JNIEnv* env, jclass cls, const char* na
         return NULL;
     }
     char c = get_java_type_char(L, startIdx + argIdx);
-    char* options;
-    int count;
-    get_possible_arg_types(c, &options, &count);
-    char** optPtrs = (char**)options;
+    const char* const* optPtrs;
+    int count = get_possible_arg_types(c, &optPtrs);
     for (int i = 0; i < count; i++) {
         if (strlen(sigBuf) + strlen(optPtrs[i]) + 1 > sigCap) continue;
         char saved[JAVA_SIG_BUF_SIZE];
@@ -1891,39 +1872,46 @@ static int method_lookup_call(lua_State* L) {
     int cacheable = nargs <= 16 && meta_key(mkey, sizeof(mkey), keyParts, 7, ml->isStatic);
     free(tmpName);
 
+    int cachedMiss = 0;   // 命中负条目：快路径已确认无解，直接交给反射兜底
     if (cacheable) {
         jclass owner = NULL;
         int cachedStatic = 0, cachedN = 0;
         // 实例调用（isStatic == 0）不需要目标类引用
         jobject* ownerOut = (ml->isStatic == 0) ? NULL : &owner;
         if (meta_get_method(env, mkey, &method, ownerOut, &cachedStatic, &returnType, paramTypes, &cachedN)) {
-            int pushed = invoke_with_mid(L, env, ml->obj, owner, method, cachedStatic,
-                                         returnType, paramTypes, firstArgIdx, nargs, ml->methodName);
-            if (owner) (*env)->DeleteLocalRef(env, owner);
-            if (cls && (jobject)cls != ml->obj) (*env)->DeleteLocalRef(env, cls);
-            if (pushed == -2) return lua_error(L);
-            return pushed;
+            if (method) {
+                int pushed = invoke_with_mid(L, env, ml->obj, owner, method, cachedStatic,
+                                             returnType, paramTypes, firstArgIdx, nargs, ml->methodName);
+                if (owner) (*env)->DeleteLocalRef(env, owner);
+                if (cls && (jobject)cls != ml->obj) (*env)->DeleteLocalRef(env, cls);
+                if (pushed == -2) return lua_error(L);
+                return pushed;
+            }
+            cachedMiss = 1;
         }
     }
 
     if (ml->isStatic == 1) {
-        if (useFastPath) method = try_find_method(env, cls, ml->methodName, L, firstArgIdx, nargs, &returnType, paramTypes, 1);
+        if (!cachedMiss && useFastPath) method = try_find_method(env, cls, ml->methodName, L, firstArgIdx, nargs, &returnType, paramTypes, 1);
     } else if (ml->isStatic == 0) {
-        if (useFastPath) method = try_find_method(env, cls, ml->methodName, L, firstArgIdx, nargs, &returnType, paramTypes, 0);
+        if (!cachedMiss && useFastPath) method = try_find_method(env, cls, ml->methodName, L, firstArgIdx, nargs, &returnType, paramTypes, 0);
     } else {
         // 先尝试静态方法
-        if (useFastPath) method = try_find_method(env, cls, ml->methodName, L, firstArgIdx, nargs, &returnType, paramTypes, 1);
+        if (!cachedMiss && useFastPath) method = try_find_method(env, cls, ml->methodName, L, firstArgIdx, nargs, &returnType, paramTypes, 1);
         if (method) {
             actualIsStatic = 1;
         } else {
             // 再尝试实例方法（Class 对象本身作为实例）
             cls = (*env)->GetObjectClass(env, ml->obj);
-            if (useFastPath) method = try_find_method(env, cls, ml->methodName, L, firstArgIdx, nargs, &returnType, paramTypes, 0);
+            if (!cachedMiss && useFastPath) method = try_find_method(env, cls, ml->methodName, L, firstArgIdx, nargs, &returnType, paramTypes, 0);
             if (method) {
                 actualIsStatic = 0;
             }
         }
     }
+
+    // 快速路径确实试过且没找到：记住结论，避免下次重复枚举（反射结果另有缓存）
+    if (!cachedMiss && !method && useFastPath && cacheable) meta_put_method_none(env, mkey);
 
     // 关键修改：常规方法查找失败，尝试反射调用（支持任意返回类型，如 java.math 的方法）
     if (!method) {
@@ -2013,14 +2001,17 @@ static int java_class_call(lua_State* L) {
     char ctorKey[512];
     const char* ctorParts[] = { "M|", ud_class_name(ud), "|<init>|", shape, "|" };
     int ctorCacheable = nargs <= 16 && meta_key(ctorKey, sizeof(ctorKey), ctorParts, 5, 0);
+    int ctorMiss = 0;   // 命中负条目：快路径已确认无匹配构造器
     if (ctorCacheable) {
         int cachedStatic = 0, cachedN = 0;
         char cachedRet = 'V';
-        if (!meta_get_method(env, ctorKey, &ctor, NULL, &cachedStatic, &cachedRet, paramTypes, &cachedN)) {
+        if (meta_get_method(env, ctorKey, &ctor, NULL, &cachedStatic, &cachedRet, paramTypes, &cachedN)) {
+            if (!ctor) ctorMiss = 1;
+        } else {
             ctor = NULL;
         }
     }
-    if (!ctor) {
+    if (!ctor && !ctorMiss) {
         if (nargs <= JAVA_MAX_FAST_ARGS) {
             ctor = try_method_combinations(env, cls, "<init>", L, 2, nargs, returnType, 0, sig, sizeof(sig), &returnType, paramTypes, 0);
             if (ctor && ctorCacheable)
@@ -2041,8 +2032,9 @@ static int java_class_call(lua_State* L) {
                     meta_put_method(env, ctorKey, ctor, cls, 0, 'V', paramTypes, nargs);
             }
         }
-        // 签名枚举及泛化构造器均未命中时，走反射打分兜底（与 invoke_reflective 同源）
+        // 签名枚举及泛化构造器均未命中：记住这个形状无快路径解，再走反射打分兜底
         if (!ctor) {
+            if (ctorCacheable && nargs <= JAVA_MAX_FAST_ARGS) meta_put_method_none(env, ctorKey);
             int pushed = invoke_reflective_ctor(L, env, cls, 2, nargs);
             if (pushed == -2) return lua_error(L);
             if (pushed != -1) return pushed;
