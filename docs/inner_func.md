@@ -53,14 +53,16 @@ Java 对象在 C 层以 `jobject / jclass` 句柄表示，需配对释放：
 
 | 结构 / 宏 | 说明 |
 |-----------|------|
-| `MethodLookup { obj, methodName, isStatic }` | 方法查找中间对象；`isStatic`：`1` 显式静态，`0` 实例，`-1` 自动检测（先静态后实例） |
+| `MethodLookup { obj, methodName, isStatic, clsName }` | 方法查找中间对象；`isStatic`：`1` 显式静态，`0` 实例，`-1` 自动检测（先静态后实例）；`clsName` 为目标类名（属性访问时已解析，调用时直接拼缓存键，可为 NULL） |
 | `JavaArray { arrayObj, elementClass, elementType, length }` | `Java.Array` userdata；`elementType`：`I/J/B/S/D/F/Z/C/T/A/O` |
 | `ProxyHandler { L, tableRef }` | 代理 handler 的 Lua 表引用 |
-| `JavaUserdata { obj, cls, isClass }`（`lualibjava_internal.h`） | `Java.Object` / `Java.Class` userdata 的公共布局 |
+| `JavaUserdata { obj, cls, isClass, clsName }`（`lualibjava_internal.h`） | `Java.Object` / `Java.Class` userdata 的公共布局；`clsName` 为惰性缓存的类名 |
 | `JavaTable { obj, isList }` | Java `Map`/`List` 惰性容器 userdata |
+| `MetaCacheEntry { next, hash, kind, key, mid, ownerRef, isStatic, nparams, ret, params, execRef, execCount, found, fid, fsig }` | JNI 元数据缓存条目；`kind` 取 `MC_METHOD / MC_REFLECT / MC_FIELD / MC_HASMETHOD`，四类共用一张表（见 1.14） |
 | `JAVACLASS_META / JAVAOBJECT_META / METHODLOOKUP_META / JAVAARRAY_META / JAVATABLE_META` | 5 张元表名 |
 | `JAVA_SIG_BUF_SIZE` (512) | JNI 签名缓冲尺寸 |
 | `JAVA_MAX_FAST_ARGS` (6) | 快速签名枚举路径的参数上限；超出直奔反射路径（组合枚举 4^nargs 会爆炸） |
+| `META_CACHE_BUCKETS` (1024) / `META_CACHE_LIMIT` (8192) | 元数据缓存桶数与条目上限（超限整体清空） |
 
 ### 1.2 元表创建
 
@@ -84,6 +86,7 @@ Java 对象在 C 层以 `jobject / jclass` 句柄表示，需配对释放：
 | `lua_check_jstring(env, L, idx)` | 取 Lua 字符串并转 `jstring` |
 | `array_element_type_from_class(env, compCls)` | 数组组件类名 → 元素类型字符（`I/J/B/S/D/F/Z/C/T/A/O`） |
 | `get_class_name_from_classobj(env, cls)` | 调 `Class.getName()` 取类名字符串（`strdup` 调用方 free） |
+| `ud_class_name(ud)` | userdata 的类名，**首次调用才走 JNI 并缓存在 `ud->clsName`**；后续成员访问/调用直接复用（`Java.Class` 取被代表类的名字，`Java.Object` 取其运行时类名） |
 | `java_class_to_type_char(env, cls)` | `Class` → JNI 类型字符；`String`→`'S'`，`short`→`'t'`（与 String 区分），`byte`→`'B'`，`char`→`'C'`，其余引用 `'L'` |
 | `jni_sig_from_class(env, c, out, sz)` | `Class` → JNI 签名片段（`I/J/S/B/D/F/Z/C/V/L...;`、`[I`、`[[Ljava/lang/String;`，包名 `.`→`/`） |
 | `return_type_char_from_class(env, c)` | 返回类型 `Class` → 类型字符（`V/I/J/D/F/t/B/Z/C/L`） |
@@ -105,7 +108,7 @@ Java 对象在 C 层以 `jobject / jclass` 句柄表示，需配对释放：
 | `new_java_object_ud(L, obj)` | 包成 `Java.Object` userdata；**若 obj 是数组则转交 `new_java_array_ud`**，保证 `java.newArray` 与 Java 方法返回的数组行为一致 |
 | `new_java_array_ud(L, env, arrayObj, arrCls)` | 包成 `Java.Array` userdata；`GetArrayLength` 填 `length`，`GetComponentType` 取元素类；`arrCls` 非 NULL 时由本函数负责释放 |
 | `java_table_dispatch(L, obj)` | 若 `obj` 是 `Map`/`List` 实例则建 `Java.Table` userdata（`isList` 标记），否则退回 `new_java_object_ud` |
-| `new_method_lookup(L, obj, name, isStatic)` | 建 `Java.MethodLookup` userdata（延迟查找） |
+| `new_method_lookup(L, obj, name, isStatic, clsName)` | 建 `Java.MethodLookup` userdata（延迟查找）；`clsName` 为目标类名（调用方通常已由 `ud_class_name` 拿到，可传 NULL，调用时再解析） |
 
 ### 1.5 方法查找与调用
 
@@ -117,17 +120,22 @@ Java 对象在 C 层以 `jobject / jclass` 句柄表示，需配对释放：
 | `try_method_combinations(...)` | 递归枚举形参类型组合，用 `get_possible_arg_types` 取候选，拼 `(...)RetSig` 后 `GetMethodID/GetStaticMethodID`；缓冲放不下或找不到返回 NULL |
 | `push_jni_args(L, env, startIdx, nargs, args, targetTypes, boxed)` | 按 `outParamTypes` 打包 `jvalue args[]`；引用形参遇标量自动装箱并置 `boxed[i]=1`（调用方须 `DeleteLocalRef`） |
 
+快速路径解析成功后，`jmethodID` 与返回/形参类型字符会写入元数据缓存（见 1.14），后续同“类名 + 方法名 + 参数形状 + 分派模式”的调用直接命中，不再做签名枚举。
+
 #### 反射路径（兜底，任意返回类型/任意参数数）
 
 | 函数 | 说明 |
 |------|------|
-| `invoke_reflective_core(L, env, cls, obj, name, wantStatic, isCtor, startIdx, nargs)` | 核心。**Phase 1**：遍历 `getMethods()`/`getConstructors()`，按名字、静态性、参数个数与 `lua_score_with_class` 总分选最佳候选。**Phase 2**：用 `jni_sig_from_class` 拼 JNI 签名、`box_arg_for_class` 装箱、用 `NewObjectA` / `Call*MethodA` 调用并按 `return_type_char_from_class` 压栈。返回 1 成功 / -1 无匹配 / -2 调用抛异常（信息已压栈） |
+| `invoke_reflective_core(L, env, cls, obj, name, wantStatic, isCtor, startIdx, nargs)` | 核心。**先查反射解析缓存**（键 `R|类名|方法名|值形状|静态·构造标志`，`reflect_shape` 生成），命中则直接复用上次选出的 `Method`/`Constructor` 跳过 Phase 1。**Phase 1**：遍历 `getMethods()`/`getConstructors()`，按名字、静态性、参数个数与 `lua_score_with_class` 总分选最佳候选。**Phase 2**：用 `jni_sig_from_class` 拼 JNI 签名、`box_arg_for_class` 装箱、用 `NewObjectA` / `Call*MethodA` 调用并按 `return_type_char_from_class` 压栈；解析出有效 `jmethodID` 时把候选对象写回缓存。返回 1 成功 / -1 无匹配 / -2 调用抛异常（信息已压栈） |
 | `invoke_reflective(...)` | `invoke_reflective_core(..., isCtor=0)` 的薄包（实例/静态方法） |
 | `invoke_reflective_ctor(...)` | `isCtor=1` 薄包（构造器，成功时已压栈 new 出的对象） |
 | `class_has_method(env, cls, name)` | 查类（含继承）public 方法中是否存在 `name`；供 `java_object_index` 实现“**方法优先于字段**”（如 `BigDecimal.scale()` 调用方法而非读私有字段） |
-| `method_lookup_call(L)` | `Java.MethodLookup` 的 `__call`。流程：剥离冒号传入的 self（实例）或类（`isStatic` 为 `1/-1`）；`isStatic==-1` 先试静态再试实例；快速路径 `try_find_method`；未命中走 `invoke_reflective`（`-1` 时静态与实例各试一次）；仍失败 `method not found: <名>`。清除失败/异常路径上临时 `cls` 局部引用 |
+| `method_lookup_call(L)` | `Java.MethodLookup` 的 `__call`。流程：剥离冒号传入的 self（实例）或类（`isStatic` 为 `1/-1`）；按 `M|类名|方法名|参数形状|分派模式` 查元数据缓存，**命中则直接 `invoke_with_mid` 调用**（实例调用连 `GetObjectClass` 都不做，也不取目标类引用）；未命中走快速路径 `try_find_method`，成功后写回缓存并用 `invoke_with_mid` 调用；仍失败走 `invoke_reflective`（`-1` 时静态与实例各试一次）；最后 `method not found: <名>`。清除失败/异常路径上临时 `cls` 局部引用 |
+| `invoke_with_mid(L, env, target, owner, mid, isStatic, ret, params, firstArgIdx, nargs, name)` | 用已解析的 `jmethodID` 调用：按 `params` 打包/装箱参数、按 `ret` 选 `Call*MethodA`、结果交 `push_java_result`。返回压栈个数，Java 异常时压错误串返回 `-2`（调用方 `lua_error`）。快速路径与缓存命中共用，避免两套调用代码行为漂移 |
 
 复查要点（改动 `method_lookup_call` 时）：
+- 缓存键的“类名”必须与未命中时解析用的类一致：实例方法取目标对象的类，静态方法取 `ml->obj`（`isStatic==-1` 时键按第一次分派前的类生成，条目里记录真正的 `actualIsStatic`）。
+- 缓存里存的是 `jmethodID` + 形参类型字符，形参类型必须原样写回，否则 `push_jni_args` 装箱会错（例如整数落 `Object` 形参要装箱成 `Integer`）。
 - `isStatic==-1` 时 `cls` 会被重赋值为 `Class` 对象的类，走反射静态查找时须用原类 `(jclass)ml->obj`。
 - 方法调用抛 Java 异常时压入 `Java exception in <方法>: <消息>` 并用 `lua_error(L)` 报错（Lua `pcall` 可捕）。
 - 快速路径与反射路径结果须一致；6 参以内优先快速路径。
@@ -136,16 +144,16 @@ Java 对象在 C 层以 `jobject / jclass` 句柄表示，需配对释放：
 
 | 函数 | 说明 |
 |------|------|
-| `java_class_call(L)` | `类(...)` / `类:new(...)`：构造器调用。先快速枚举 `<init>`，再特判单参 userdata 匹配 `Runnable`/`Object` 构造器，最后 `invoke_reflective_ctor`。成功 `new_java_object_ud` 并返回 1；构造失败压 `nil` + `failed to create object: ...` 返回 2 |
-| `java_class_index(L)` | `类.字段` / `类.方法`：`"new"` 返回 `java_class_call` C 闭包；依次尝试静态字段 `String/I/Z/D`；都不中则返回 `Java.MethodLookup(isStatic=-1)` |
-| `java_class_newindex(L)` | 写静态字段（`String/I/Z/D`），失败报 `static field not found` |
+| `java_class_call(L)` | `类(...)` / `类:new(...)`：构造器调用。先查 `<init>` 的元数据缓存（键 `M|类名|<init>|参数形状`），未命中再快速枚举 `<init>`，然后特判单参 userdata 匹配 `Runnable`/`Object` 构造器（命中同样写回缓存），最后 `invoke_reflective_ctor`。成功 `new_java_object_ud` 并返回 1；构造失败压 `nil` + `failed to create object: ...` 返回 2 |
+| `java_class_index(L)` | `类.字段` / `类.方法`：`"new"` 返回 `java_class_call` C 闭包；先查静态字段缓存（键 `GR|类名|字段名`，负命中直接转方法查找），未命中依次探测静态字段 `String/I/Z/D` 并写回；都不中则返回 `Java.MethodLookup(isStatic=-1)` |
+| `java_class_newindex(L)` | 写静态字段（`String/I/Z/D`）：先查 `GW|类名|字段名|签名` 缓存，未命中 `GetStaticFieldID` 后写回；失败报 `static field not found` |
 | `java_class_tostring(L)` | `Java.Class[类名]` |
 | `java_object_call(L)` | `obj(...)`（`__call`）：等价实例方法 `call(...)`；栈重排 `[lookup, obj, args...]` 后交 `method_lookup_call`；nil 对象报 `attempt to call a nil Java object` |
-| `java_object_index(L)` | `obj.名`：**方法优先**（`class_has_method`）→ 字段 `String/I/Z/D` → 返回 `MethodLookup(isStatic=0)` |
-| `java_object_newindex(L)` | 写实例字段（含其他 userdata 引用），失败报 `field not found` |
+| `java_object_index(L)` | `obj.名`：**方法优先**（`H|类名|方法名` 缓存 `class_has_method` 结果，含负结果）→ 字段 `String/I/Z/D`（`FR|类名|字段名` 缓存，负命中直接转方法查找）→ 返回 `MethodLookup(isStatic=0)` |
+| `java_object_newindex(L)` | 写实例字段（含其他 userdata 引用）：先查 `FW|类名|字段名|签名` 缓存，未命中 `GetFieldID` 后写回；失败报 `field not found` |
 | `java_object_tostring(L)` | 调 Java `toString()`；已释放对象返回 `Java.Object (released)` |
-| `java_object_gc(L)` | `__gc`：释放 `obj` 全局引用与 `cls` 弱引用 |
-| `method_lookup_gc(L)` | `__gc`：释放 `obj` + `free(methodName)` |
+| `java_object_gc(L)` | `__gc`：释放 `obj` 全局引用、`cls` 弱引用，并 `free(clsName)` |
+| `method_lookup_gc(L)` | `__gc`：释放 `obj` + `free(methodName)` + `free(clsName)` |
 
 ### 1.7 `Java.Array` 元方法
 
@@ -230,6 +238,38 @@ Java 对象在 C 层以 `jobject / jclass` 句柄表示，需配对释放：
 |------|------|
 | `java_get_obj(L, idx)` | 取栈值 `idx` 的 `Java.Object` 底层 `jobject`（不新建引用） |
 | `java_ud_to_object(L, idx)` | 任意 Java 类 userdata（Object/Class/Array/Table）→ 新的局部引用，调用方 `DeleteLocalRef`；非 Java userdata（如 calc 数组）返回 NULL |
+
+### 1.14 JNI 元数据缓存
+
+四类条目共用一张进程级哈希表（`META_CACHE_BUCKETS`=1024 桶 FNV-1a，`META_CACHE_LIMIT`=8192 条），全部经 `meta_mutex` 保护——异步回调线程也会走这些入口。**条目只增不减，达到上限整体清空并释放 global ref**。
+
+键格式（`|` 分隔，`meta_key` 直接拼接、不走 `snprintf`；末尾固定再追加一个整数，下表中省略）：
+
+| 条目 | `kind` | 键 | 值 |
+|------|--------|----|----|
+| 方法 | `MC_METHOD` | `M\|类名\|方法名\|参数形状\|分派模式`，构造器为 `M\|类名\|<init>\|参数形状\|0` | `jmethodID` + 返回/形参类型字符 + 目标类 global ref（静态调用需要） |
+| 反射 | `MC_REFLECT` | `R\|类名\|方法名\|值形状\|wantStatic*2+isCtor` | `java.lang.reflect.Method` / `Constructor` global ref + 参数个数 |
+| 字段 | `MC_FIELD` | 读 `GR\|类名\|字段名`、`FR\|类名\|字段名`；写 `GW/FW\|类名\|字段名\|签名` | `jfieldID` + 写入用签名 + 所属类 global ref；`fid==NULL` 表示“已确认不存在” |
+| hasMethod | `MC_HASMETHOD` | `H\|类名\|方法名` | `class_has_method` 的布尔结果（含负结果） |
+
+| 函数 | 说明 |
+|------|------|
+| `meta_hash(key)` | FNV-1a 64 位 |
+| `meta_key(buf, cap, parts, nparts, num)` | 快速拼键：依次 `memcpy` 各段，末尾追加 `num`（无意义传 0）；超容量返回 0（调用方降级为不缓存） |
+| `fast_shape(L, start, nargs, out, cap)` | **快路径**参数形状：只按 Lua 类型取 `I/J/D/S/Z/A/O`，与 `get_java_type_char` 一致（重载组合只取决于这些字符，与具体值无关） |
+| `reflect_shape(env, L, start, nargs, out, cap)` | **反射路径**参数形状：打分依赖取值，故整数用 4 位值域掩码（`'a'+mask`：byte/short/int/char），userdata 记为 `o<长度>:<类名>` |
+| `meta_get_method / meta_put_method` | 方法缓存读写；`owner` 传 NULL 表示不需要目标类引用（实例调用可省一次 `NewLocalRef/DeleteLocalRef`） |
+| `meta_get_reflect / meta_put_reflect` | 反射缓存读写；命中返回 `NewGlobalRef` 副本，调用方按原有逻辑 `DeleteGlobalRef` |
+| `meta_get_field / meta_put_field` | 字段缓存读写；`owner` 为字段所属类，缓存持其 global ref 以免类卸载后 `jfieldID` 失效 |
+| `meta_get_hasmethod / meta_put_hasmethod` | “类是否含某方法”的布尔缓存 |
+| `meta_release / meta_clear_locked / meta_find_locked / meta_insert_locked` | 释放条目（global ref + key）、清空全表、查找、插入（超限先清空） |
+
+复查要点：
+- **形状编码不能混用**：快路径结果只由 Lua 类型决定，反射打分还依赖数值范围与 userdata 运行时类，所以两者键名分开（`fast_shape` vs `reflect_shape`），否则会命中到另一套分派语义。
+- **形参类型必须随条目一起存**（`params[16]`），否则 `push_jni_args` 无法把标量装箱到 `Object` 形参。
+- 命中路径只能在锁内取引用副本（`NewLocalRef`/`NewGlobalRef`），不能把条目里的 `jobject` 直接交给调用方，否则条目被清空后会悬垂。
+- 键只含类名，同一二进制类名经不同 ClassLoader 加载时会被视为同一条目（与 `java.import` 的按名解析一致）；缓存条目持有首个类的 global ref，故对应的 `jmethodID/jfieldID` 始终有效。
+- 增删缓存点位时同步检查 `meta_put_*` 的写入条件：解析失败（如签名枚举未命中、`jm == NULL`）不写缓存，避免把失败永久固定下来。
 
 ---
 
@@ -525,6 +565,7 @@ Java 对象在 C 层以 `jobject / jclass` 句柄表示，需配对释放：
 - **引用配对**：每个 `FindClass/GetMethodID/Call*Method/GetObjectArrayElement/box_arg_*` 返回值都 `DeleteLocalRef`；全局引用用 `DeleteGlobalRef`。
 - **压栈个数**：库函数返回的是“压入值个数”，多压少压会破坏 Lua 栈。
 - **快速路径与反射路径一致**：改 `try_method_combinations`/`lua_score_with_class` 时同步验证 `invoke_reflective_core`（7+ 参数也自动落这里）。
+- **缓存键与写入条件**：改调用/访问路径时同步更新缓存键（见 1.14）；键里必须包含影响结果的全部输入（类名、成员名、参数形状/值形状、`isStatic` 分派模式），解析失败不写缓存。
 - **`isStatic==-1` 的 `cls` 重赋值**：走反射静态查找必须用 `(jclass)ml->obj`。
 - **锁序**：不持 `promise_mutex` 进 Lua；不持 `lua_mutex` 回调 `promise_find`；等待循环用 `java.yield`。
 - **`lua_State` 引用计数**：新建 `LuaFunctionObj`/`LuaInvocationHandler`/`LuaTable` 时 `lua_state_add_ref`，释放时 `lua_state_release_ref` 并据返回值决定 `lua_close`。

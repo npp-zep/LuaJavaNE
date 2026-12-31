@@ -130,6 +130,18 @@ print(s:length())          -- 11
 print(s:substring(0, 5))   -- Hello
 ~~~
 
+### 调用性能（元数据缓存）
+
+Lua → Java 的 `jmethodID` / 重载解析结果 / `jfieldID` 都在进程级缓存里，首次调用做完整解析，之后同形状调用直接命中，无需任何开关：
+
+~~~lua
+local Integer = java.import("java.lang.Integer")
+print(Integer.parseInt("42"))   -- 首次：解析重载后缓存
+print(Integer.parseInt("43"))   -- 之后：直接命中 jmethodID
+~~~
+
+x86_64 / JDK 25 实测（N=200000）：`Integer.parseInt` 2194.5ms → 约 200ms、实例方法 `String#length()` 894.8ms → 约 163ms、实例字段读 694.4ms → 约 38ms、静态字段读 310.2ms → 约 35ms；反射兜底路径（如 `String#split`）1440.7ms → 约 835ms。缓存键为“类名 + 成员名 + 参数形状”，不存在的成员也会被记为负结果，行为与之前一致。细节见 [Java4Lua.md 第 15 节](docs/Java4Lua.md)。
+
 ### 注解绑定
 
 ~~~java
