@@ -8,6 +8,12 @@ on:
 permissions:
   contents: write
 
+# 同一 tag 被重推（如 force-push 移动 tag）时，新的 workflow 会取消旧的，
+# 避免两个 run 同时对同一 tag 做 publish（view->delete->create 非原子）。
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: true
+
 jobs:
   build:
     strategy:
