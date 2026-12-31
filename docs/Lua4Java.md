@@ -512,4 +512,4 @@ A：`JarLoader.load(path, true)`；告警通过 `JarLoader.drainWarnings()` 读�
 
 ---
 
-*本文档基于 LuaJavaNE v2.5.1 及之后的未发布改动编写，如有变动请参考最新源码。*
+*本文档基于 LuaJavaNE v2.6.0编写，如有变动请参考最新源码。*

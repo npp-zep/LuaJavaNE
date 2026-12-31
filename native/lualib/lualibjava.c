@@ -2527,7 +2527,12 @@ static int java_complete(lua_State* L) {
             lua_xmove(L, co, 1);
         }
         int nres;
-        if (lua_resume(co, L, nargs, &nres) != LUA_OK && nres != LUA_YIELD) {
+        int rc = lua_resume(co, L, nargs, &nres);
+        if (rc == LUA_OK && nres > 0) {
+            // 和 LuaAgent_complete 的异步恢复路径一样：取走 await 后留在协程栈上的
+            // 返回值，否则 coroutine.status() 永远 suspended。
+            lua_pop(co, nres);
+        } else if (rc != LUA_OK && rc != LUA_YIELD) {
             const char* msg = lua_tostring(co, -1);
             fprintf(stderr, "java.complete resume error: %s\n", msg ? msg : "unknown");
             lua_pop(co, 1);

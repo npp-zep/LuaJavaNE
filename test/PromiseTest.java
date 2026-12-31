@@ -51,10 +51,12 @@ public class PromiseTest extends BaseTest {
         L.doString(
             "id = java.promise()\n" +
             "java.complete(id, 42)\n" +
-            "d, v = java.checkPromise(id)\n"
+            "d, v = java.checkPromise(id)\n" +
+            "vt = type(v)\n" +
+            "vs = tostring(v)\n"
         );
-        assertEquals("number", L.getGlobal("type(v)"));
-        assertEquals("42", L.getGlobal("tostring(v)"));
+        assertEquals("number", L.getGlobal("vt"));
+        assertEquals("42", L.getGlobal("vs"));
     }
 
     @Test

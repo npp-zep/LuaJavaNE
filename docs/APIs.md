@@ -644,4 +644,4 @@ print("清理后引用数:", gc.count())
 - [Sleef SIMD 库](https://sleef.org/)
 
 ---
-*本文档对应 LuaJavaNE v2.5.1 及之后的未发布改动。*
+*本文档对应 LuaJavaNE v2.6.0。*

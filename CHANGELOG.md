@@ -2,7 +2,7 @@
 
 All notable changes to LuaJavaNE will be documented in this file.
 
-## [Unreleased]
+## [2.6.0] - 2027-01-01
 
 ### Fixed
 - **`LuaRuntime.close()` followed by any API call segfaulted**: `close()` zeroed `statePtr` and the JNI entries dereferenced it without a check. `LuaRuntime` now guards every access with `okState()` (throws `LuaRuntimeError: LuaRuntime has been closed`) and the JNI entries (`doString`/`setGlobal`/`getGlobalObject`/`compile`/`doFile`/`callFunctionMultipleNative`/`registerCallback`) report the same error on `Lptr == 0`.
