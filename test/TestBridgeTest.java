@@ -106,5 +106,11 @@ public class TestBridgeTest extends BaseTest {
         assertEquals(Boolean.FALSE, L.callFunction("sub"));
         // 返回 String 的方法仍按原规则转成 Lua 字符串（intern 返回自身也不能变成 userdata）
         assertEquals("string", L.eval("return type(java.import('java.lang.String'):new('x'):intern())")[0]);
+        // “返回 this”标志是按方法+形状缓存、由上次调用结果反推的，但每次复用都必须按
+        // 接收者本身判定：两个实例交替调用不能串，标志也不能把结果固定成某一种
+        L.doString("sb2 = java.import('java.lang.StringBuilder'):new()");
+        L.doString("function two() sb:append('x'); sb2:append('y'); "
+                + "return rawequal(sb2:append('z'), sb2) and not rawequal(sb2:append('w'), sb) end");
+        assertEquals(Boolean.TRUE, L.callFunction("two"));
     }
 }

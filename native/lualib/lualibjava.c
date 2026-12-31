@@ -269,7 +269,8 @@ static jint java_table_size(JNIEnv* env, jobject obj) {
 // 若返回的就是接收者本身（Java 里的 return this），直接复用已有 userdata，
 // 既省掉 new_java_object_ud 的一串 JNI 调用与一个 global ref，也保住同一性
 // （`sb:append(x) == sb` 为真，链式调用不会堆积包装对象）。
-int java_table_dispatch_ex(lua_State* L, jobject obj, int selfIdx) {
+int java_table_dispatch_ex(lua_State* L, jobject obj, int selfIdx, int* reused) {
+    if (reused) *reused = 0;
     if (!obj) { lua_pushnil(L); return 1; }
     JNIEnv* env = getEnv();
     jclass mapCls  = (*env)->FindClass(env, "java/util/Map");
@@ -292,6 +293,7 @@ int java_table_dispatch_ex(lua_State* L, jobject obj, int selfIdx) {
         JavaUserdata* self = (JavaUserdata*)luaL_testudata(L, selfIdx, JAVAOBJECT_META);
         if (self && self->obj && (*env)->IsSameObject(env, self->obj, obj)) {
             lua_pushvalue(L, selfIdx);
+            if (reused) *reused = 1;
             return 1;
         }
     }
@@ -299,7 +301,7 @@ int java_table_dispatch_ex(lua_State* L, jobject obj, int selfIdx) {
 }
 
 int java_table_dispatch(lua_State* L, jobject obj) {
-    return java_table_dispatch_ex(L, obj, -1);
+    return java_table_dispatch_ex(L, obj, -1, NULL);
 }
 
 // __index：只读取目标，值经 push_boxed_object 递归转换（嵌套容器自动再包成 JavaTable）
@@ -479,6 +481,11 @@ typedef struct MetaCacheEntry {
     int     found;
     jfieldID fid;
     char    fsig[96];
+    // MC_METHOD / MC_REFLECT：返回值是否为接收者本身（Java 的 return this）
+    //   0 = 尚未观测到，1 = 上次确实复用了接收者 userdata，-1 = 上次不是
+    // 由实际调用结果反推（只有真的走了复用分支才记 1），因此 1 一定意味着
+    // 该返回值不会被转成 String/数字/布尔/容器，可以安全地跳过整条转换链。
+    int     retThis;
 } MetaCacheEntry;
 
 static MetaCacheEntry* meta_buckets[META_CACHE_BUCKETS];
@@ -556,8 +563,10 @@ static int meta_key(char* buf, size_t cap, const char* const* parts, int nparts,
 
 // 方法缓存：命中返回 1。owner 非 NULL 时写回静态调用目标类的新局部引用（调用方释放）；
 // 实例调用不需要目标类，传 NULL 可省掉一次 NewLocalRef/DeleteLocalRef。
+// retThis 写回该条目“返回值是否为接收者本身”的观测结果（0 未知 / 1 是 / -1 否）。
 static int meta_get_method(JNIEnv* env, const char* key, jmethodID* mid, jobject* owner,
-                           int* isStatic, char* ret, char* params, int* nparams) {
+                           int* isStatic, char* ret, char* params, int* nparams,
+                           int* retThis) {
     unsigned long h = meta_hash(key);
     int hit = 0;
     pthread_mutex_lock(&meta_mutex);
@@ -569,10 +578,21 @@ static int meta_get_method(JNIEnv* env, const char* key, jmethodID* mid, jobject
         *nparams = e->nparams;
         if (params) memcpy(params, e->params, sizeof(e->params));
         if (owner) *owner = e->ownerRef ? (*env)->NewLocalRef(env, e->ownerRef) : NULL;
+        if (retThis) *retThis = e->retThis;
         hit = 1;
     }
     pthread_mutex_unlock(&meta_mutex);
     return hit;
+}
+
+// 记录“该方法返回的就是接收者本身”的观测结论。只写已存在的条目（由 put 建立），
+// 找不到条目时静默忽略：这说明本次调用没有缓存（如参数过多），标志也就没有意义。
+static void meta_set_ret_this(const char* key, int kind, int v) {
+    unsigned long h = meta_hash(key);
+    pthread_mutex_lock(&meta_mutex);
+    MetaCacheEntry* e = meta_find_locked(kind, key, h);
+    if (e) e->retThis = v;
+    pthread_mutex_unlock(&meta_mutex);
 }
 
 static void meta_put_method(JNIEnv* env, const char* key, jmethodID mid, jclass owner,
@@ -609,8 +629,9 @@ static void meta_put_method_none(JNIEnv* env, const char* key) {
     pthread_mutex_unlock(&meta_mutex);
 }
 
-// 反射解析缓存：返回 Method/Constructor 的新 global 引用（调用方按原逻辑 DeleteGlobalRef）
-static jobject meta_get_reflect(JNIEnv* env, const char* key, jsize* count) {
+// 反射解析缓存：返回 Method/Constructor 的新 global 引用（调用方按原逻辑 DeleteGlobalRef）；
+// retThis 同上（仅方法条目有意义，构造器恒为 0）
+static jobject meta_get_reflect(JNIEnv* env, const char* key, jsize* count, int* retThis) {
     unsigned long h = meta_hash(key);
     jobject ref = NULL;
     pthread_mutex_lock(&meta_mutex);
@@ -618,6 +639,7 @@ static jobject meta_get_reflect(JNIEnv* env, const char* key, jsize* count) {
     if (e && e->execRef) {
         ref = (*env)->NewGlobalRef(env, e->execRef);
         *count = e->execCount;
+        if (retThis) *retThis = e->retThis;
     }
     pthread_mutex_unlock(&meta_mutex);
     return ref;
@@ -1017,8 +1039,10 @@ static jobject box_arg_for_class(JNIEnv* env, lua_State* L, int idx, jclass pcls
     }
 
 // 把 Java 对象（含装箱对象）转换为 Lua 值压栈，返回压入个数。
-// selfIdx 语义同 push_java_arg_ex：仅在最终落到“普通对象 userdata”时才复用接收者。
-static int push_boxed_object_ex(lua_State* L, JNIEnv* env, jobject val, int selfIdx) {
+// selfIdx 语义同 push_java_arg_ex：仅在最终落到“普通对象 userdata”时才复用接收者，
+// reused 上报是否真的复用了（供调用方回写“返回 this”标志）。
+static int push_boxed_object_ex(lua_State* L, JNIEnv* env, jobject val, int selfIdx, int* reused) {
+    if (reused) *reused = 0;
     if (!val) { lua_pushnil(L); return 1; }
     jclass ocls = (*env)->GetObjectClass(env, val);
     jclass strCls = (*env)->FindClass(env, "java/lang/String");
@@ -1059,7 +1083,7 @@ static int push_boxed_object_ex(lua_State* L, JNIEnv* env, jobject val, int self
             push_luafunc_to_lua(L, env, val);
         } else {
             (*env)->DeleteLocalRef(env, fnCls);
-            java_table_dispatch_ex(L, val, selfIdx);
+            java_table_dispatch_ex(L, val, selfIdx, reused);
         }
     }
     (*env)->DeleteLocalRef(env, strCls);
@@ -1069,7 +1093,7 @@ static int push_boxed_object_ex(lua_State* L, JNIEnv* env, jobject val, int self
 
 // 兼容旧调用点：不参与接收者复用
 static int push_boxed_object(lua_State* L, JNIEnv* env, jobject val) {
-    return push_boxed_object_ex(L, env, val, -1);
+    return push_boxed_object_ex(L, env, val, -1, NULL);
 }
 
 // 反射查找并调用方法（Method.invoke），支持任意返回类型与自动装箱。
@@ -1220,7 +1244,10 @@ static int invoke_reflective_core(lua_State* L, JNIEnv* env, jclass cls, jobject
 
     jobject best = NULL;          // 全局引用：方法/构造器对象
     jsize bestPcount = 0;
-    int fromCache = rkey[0] && (best = meta_get_reflect(env, rkey, &bestPcount)) != NULL;
+    // 该条目上次是否“返回了接收者本身”：1 时只需一次身份校验即可跳过值转换链
+    int retThisHint = 0;
+    int fromCache = rkey[0] && (best = meta_get_reflect(env, rkey, &bestPcount, &retThisHint)) != NULL;
+    if (!fromCache) retThisHint = 0;   // 复位：未命中时 meta_get_reflect 未写回
 
     // ---- Phase 1: 打分选最佳候选（缓存命中时跳过） ----
     if (!fromCache) {
@@ -1397,7 +1424,27 @@ static int invoke_reflective_core(lua_State* L, JNIEnv* env, jclass cls, jobject
                     case 'B': lua_pushinteger(L, result.b); pushed = 1; break;
                     case 't': lua_pushinteger(L, result.s); pushed = 1; break;
                     case 'C': lua_push_java_char(L, result.c); pushed = 1; break;
-                    default:  push_boxed_object_ex(L, env, result.l, selfIdx); if (result.l) (*env)->DeleteLocalRef(env, result.l); pushed = 1; break;
+                    default: {
+                        // 已知返回 this：一次 IsSameObject 就能确认，省掉 push_boxed_object_ex
+                        // 里十几次 FindClass/IsInstanceOf（String/装箱类解箱探测 + LuaFunctionObj + 容器判定）
+                        int reused = 0;
+                        if (retThisHint == 1 && result.l && selfIdx > 0 && !wantStatic &&
+                            (*env)->IsSameObject(env, obj, result.l)) {
+                            lua_pushvalue(L, selfIdx);
+                            reused = 1;
+                        } else {
+                            push_boxed_object_ex(L, env, result.l, selfIdx, &reused);
+                        }
+                        if (result.l) (*env)->DeleteLocalRef(env, result.l);
+                        pushed = 1;
+                        // 回写观测结论：只有真的复用了接收者才记 1（对应值转换链允许复用的分支），
+                        // 从而保证 1 一定不会出现在 String/数字/布尔/容器这类会被转成 Lua 原生值的返回上
+                        if (selfIdx > 0 && rkey[0]) {
+                            int v = reused ? 1 : -1;
+                            if (v != retThisHint) meta_set_ret_this(rkey, MC_REFLECT, v);
+                        }
+                        break;
+                    }
                 }
             } else {
                 if (lastException) free(lastException);
@@ -1608,7 +1655,9 @@ static void push_jni_args(lua_State* L, JNIEnv* env, int startIdx, int nargs,
     }
 }
 
-static int push_java_result(lua_State* L, JNIEnv* env, jvalue result, char returnType, int selfIdx) {
+static int push_java_result(lua_State* L, JNIEnv* env, jvalue result, char returnType,
+                            int selfIdx, int* reused) {
+    if (reused) *reused = 0;
     switch (returnType) {
         case 'V': lua_pushnil(L); return 1;
         case 'I': lua_pushinteger(L, (lua_Integer)result.i); return 1;
@@ -1626,7 +1675,7 @@ static int push_java_result(lua_State* L, JNIEnv* env, jvalue result, char retur
             // 其余对象包装为 Java 对象 userdata —— 与 Java→Lua 传参行为一致；
             // 若返回的就是接收者本身（return this），复用调用方已有的 userdata
             if (!result.l) { lua_pushnil(L); }
-            else { push_java_arg_ex(L, env, result.l, selfIdx); }
+            else { push_java_arg_ex(L, env, result.l, selfIdx, reused); }
             return 1;
     }
 }
@@ -1635,10 +1684,13 @@ static int push_java_result(lua_State* L, JNIEnv* env, jvalue result, char retur
 // 结果交给 push_java_result。成功返回压栈个数；Java 异常时压入错误信息并返回 -2。
 // selfIdx > 0 表示接收者 userdata 在 Lua 栈上的位置：返回值若就是它（return this），
 // 直接复用该 userdata，避免每次链式调用都新建包装与 global ref。
+// retThisHint 是该缓存条目上次的观测结论（0 未知 / 1 是 / -1 否）：为 1 时只做一次
+// IsSameObject 就跳过整条值转换链（十几次 FindClass/IsInstanceOf）；
+// reused 回报本次是否复用了接收者，调用方据此回写标志。
 static int invoke_with_mid(lua_State* L, JNIEnv* env, jobject target, jclass owner,
                            jmethodID mid, int isStatic, char ret,
                            const char* params, int firstArgIdx, int nargs,
-                           const char* name, int selfIdx) {
+                           const char* name, int selfIdx, int retThisHint, int* reused) {
     unsigned char boxed[16];
     memset(boxed, 0, sizeof(boxed));
     jvalue args[16];
@@ -1677,6 +1729,7 @@ static int invoke_with_mid(lua_State* L, JNIEnv* env, jobject target, jclass own
     for (int i = 0; i < n; i++)
         if (boxed[i] && args[i].l) (*env)->DeleteLocalRef(env, args[i].l);
 
+    if (reused) *reused = 0;
     if ((*env)->ExceptionCheck(env)) {
         char* msg = take_java_exception_message(env);
         if (msg) {
@@ -1687,7 +1740,18 @@ static int invoke_with_mid(lua_State* L, JNIEnv* env, jobject target, jclass own
         }
         return -2;
     }
-    return push_java_result(L, env, result, ret, selfIdx);
+    // 已知该方法返回 this：一次 IsSameObject 即可确认，省掉 push_java_result 与
+    // push_java_arg_ex 里的 LuaTable/LuaFunctionObj/String/Boolean/Character/Number
+    // 探测以及 java_table_dispatch_ex 的 Map/List 判定
+    if (retThisHint == 1 && selfIdx > 0 && !isStatic && result.l && ret != 'V') {
+        JavaUserdata* self = (JavaUserdata*)luaL_testudata(L, selfIdx, JAVAOBJECT_META);
+        if (self && self->obj && (*env)->IsSameObject(env, self->obj, result.l)) {
+            lua_pushvalue(L, selfIdx);
+            if (reused) *reused = 1;
+            return 1;
+        }
+    }
+    return push_java_result(L, env, result, ret, selfIdx, reused);
 }
 
 // ========== Java.Array 元方法 ==========
@@ -1904,14 +1968,23 @@ static int method_lookup_call(lua_State* L) {
     if (cacheable) {
         jclass owner = NULL;
         int cachedStatic = 0, cachedN = 0;
+        int cachedRetThis = 0;
         // 实例调用（isStatic == 0）不需要目标类引用
         jobject* ownerOut = (ml->isStatic == 0) ? NULL : &owner;
-        if (meta_get_method(env, mkey, &method, ownerOut, &cachedStatic, &returnType, paramTypes, &cachedN)) {
+        if (meta_get_method(env, mkey, &method, ownerOut, &cachedStatic, &returnType, paramTypes,
+                            &cachedN, &cachedRetThis)) {
             if (method) {
+                int reused = 0;
                 int pushed = invoke_with_mid(L, env, ml->obj, owner, method, cachedStatic,
-                                             returnType, paramTypes, firstArgIdx, nargs, ml->methodName, selfIdx);
+                                             returnType, paramTypes, firstArgIdx, nargs,
+                                             ml->methodName, selfIdx, cachedRetThis, &reused);
                 if (owner) (*env)->DeleteLocalRef(env, owner);
                 if (cls && (jobject)cls != ml->obj) (*env)->DeleteLocalRef(env, cls);
+                // 观测结论（仅在变化时写回，避免每次调用都多一次哈希查找）
+                if (selfIdx > 0) {
+                    int v = reused ? 1 : -1;
+                    if (v != cachedRetThis) meta_set_ret_this(mkey, MC_METHOD, v);
+                }
                 if (pushed == -2) return lua_error(L);
                 return pushed;
             }
@@ -1976,8 +2049,12 @@ static int method_lookup_call(lua_State* L) {
     if (cacheable)
         meta_put_method(env, mkey, method, cls, actualIsStatic, returnType, paramTypes, nargs);
 
+    int reused = 0;
     int pushed = invoke_with_mid(L, env, ml->obj, cls, method, actualIsStatic,
-                                 returnType, paramTypes, firstArgIdx, nargs, ml->methodName, selfIdx);
+                                 returnType, paramTypes, firstArgIdx, nargs, ml->methodName,
+                                 selfIdx, 0, &reused);
+    // 首次解析后同样记录“是否返回 this”，后续命中缓存即可跳过值转换链
+    if (cacheable && selfIdx > 0) meta_set_ret_this(mkey, MC_METHOD, reused ? 1 : -1);
     if (cls && (jobject)cls != ml->obj) (*env)->DeleteLocalRef(env, cls);
     if (pushed == -2) return lua_error(L);
     return pushed;
@@ -2033,7 +2110,7 @@ static int java_class_call(lua_State* L) {
     if (ctorCacheable) {
         int cachedStatic = 0, cachedN = 0;
         char cachedRet = 'V';
-        if (meta_get_method(env, ctorKey, &ctor, NULL, &cachedStatic, &cachedRet, paramTypes, &cachedN)) {
+        if (meta_get_method(env, ctorKey, &ctor, NULL, &cachedStatic, &cachedRet, paramTypes, &cachedN, NULL)) {
             if (!ctor) ctorMiss = 1;
         } else {
             ctor = NULL;

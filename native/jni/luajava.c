@@ -178,7 +178,9 @@ static int push_luatable_to_lua(lua_State* L, JNIEnv* env, jobject obj) {
 // 把 Java 对象转成 Lua 值压栈。selfIdx > 0 表示栈上该位置是本次调用的接收者：
 // 若转换结果本应是一个普通对象 userdata，而对象正是接收者本身（Java 的 return this），
 // 则复用该 userdata 而不是新建包装（String/数字/布尔/容器仍按原规则转换）。
-void push_java_arg_ex(lua_State* L, JNIEnv* env, jobject arg, int selfIdx) {
+// reused 上报是否真的走了复用分支（供调用方回写“返回 this”标志）。
+void push_java_arg_ex(lua_State* L, JNIEnv* env, jobject arg, int selfIdx, int* reused) {
+    if (reused) *reused = 0;
     if (arg == NULL) {
         lua_pushnil(L);
         return;
@@ -270,12 +272,12 @@ void push_java_arg_ex(lua_State* L, JNIEnv* env, jobject arg, int selfIdx) {
 
     // 其他对象（含数组）：包装为 userdata（数组自动使用 Java.Array 语义）；
     // Map/List 经 java_table_dispatch 包成惰性 JavaTable
-    extern int java_table_dispatch_ex(lua_State* L, jobject obj, int selfIdx);
-    java_table_dispatch_ex(L, arg, selfIdx);
+    extern int java_table_dispatch_ex(lua_State* L, jobject obj, int selfIdx, int* reused);
+    java_table_dispatch_ex(L, arg, selfIdx, reused);
 }
 
 void push_java_arg(lua_State* L, JNIEnv* env, jobject arg) {
-    push_java_arg_ex(L, env, arg, -1);
+    push_java_arg_ex(L, env, arg, -1, NULL);
 }
 
 jobject lua_to_java_object(lua_State* L, JNIEnv* env, int idx) {
