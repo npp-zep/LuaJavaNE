@@ -91,7 +91,7 @@ Java 对象在 C 层以 `jobject / jclass` 句柄表示，需配对释放：
 | `jni_sig_from_class(env, c, out, sz)` | `Class` → JNI 签名片段（`I/J/S/B/D/F/Z/C/V/L...;`、`[I`、`[[Ljava/lang/String;`，包名 `.`→`/`） |
 | `return_type_char_from_class(env, c)` | 返回类型 `Class` → 类型字符（`V/I/J/D/F/t/B/Z/C/L`） |
 | `lua_type_to_jni_sig(L, idx)` | Lua 栈值 → JNI 签名（用于字段赋值类型的单值场景） |
-| `get_possible_arg_types(c, &options, &count)` | 按 Lua 值类型给出可尝试的形参类型候选（`'I'`→`I/D/J/Object` 等） |
+| `get_possible_arg_types(c, &options)` | 按 Lua 值类型返回可尝试的形参类型候选表与个数（`'I'`→`I/D/J/Object`、`'S'`→`String/Object/char`、`'Z'`→`Z/Object`、其余引用 → `Object`）。**返回的是指向不可变静态字符串表的指针，由调用方持有**：枚举是递归的，候选表不能放在共享的 static 指针数组里，否则第 2 个参数的递归会覆盖父层正在遍历的列表（曾导致混合形状 `(int,double)` 枚举不到 `(double,double)`） |
 | `lua_score_with_class(env, L, idx, pc)` | **重载打分**：返回 `pc` 与栈值 `idx` 的匹配分（越小越优），`-1` 不兼容。要点：int 不越界得 0、大整数只能落 `long`；小数 `D`→0、`F`→1；引用形参用 `Class.isAssignableFrom` 判定，整数装箱 `Integer` 只承接 `Number/Object`（杜绝 `append(5)` 错配 `StringBuffer` 致 JVM SIGSEGV）；`table` 精配 `LuaTable`（0）> `Object`（4）> `Map/List/Collection`（5） |
 | `box_arg_object(env, L, idx)` | 按 Lua 值本身类型装箱成 Java 引用（`Integer/Long/Double/Boolean/valueOf`、字符串、userdata 复用、`table`→构造 `LuaTable`）；返回局部引用，调用方 `DeleteLocalRef` |
 | `box_arg_for_class(env, L, idx, pcls)` | 按**目标形参类型**装箱（含 `byte/short/char/float`）；返回局部引用 |
@@ -117,7 +117,7 @@ Java 对象在 C 层以 `jobject / jclass` 句柄表示，需配对释放：
 | 函数 | 说明 |
 |------|------|
 | `try_find_method(env, cls, name, L, startIdx, nargs, &outReturnType, outParamTypes, isStatic)` | 依次尝试返回类型 `S/I/Z/D/F/J/V/O` 的签名枚举；命中即返回 `jmethodID` 并写出 `outReturnType`、`outParamTypes[]` |
-| `try_method_combinations(...)` | 递归枚举形参类型组合，用 `get_possible_arg_types` 取候选，拼 `(...)RetSig` 后 `GetMethodID/GetStaticMethodID`；缓冲放不下或找不到返回 NULL |
+| `try_method_combinations(...)` | 递归枚举形参类型组合（候选表由 `get_possible_arg_types` 逐层取到调用方局部变量，互不干扰），拼 `(...)RetSig` 后 `GetMethodID/GetStaticMethodID`；缓冲放不下或找不到返回 NULL |
 | `push_jni_args(L, env, startIdx, nargs, args, targetTypes, boxed)` | 按 `outParamTypes` 打包 `jvalue args[]`；引用形参遇标量自动装箱并置 `boxed[i]=1`（调用方须 `DeleteLocalRef`） |
 
 快速路径解析成功后，`jmethodID` 与返回/形参类型字符会写入元数据缓存（见 1.14），后续同“类名 + 方法名 + 参数形状 + 分派模式”的调用直接命中，不再做签名枚举。
@@ -247,7 +247,7 @@ Java 对象在 C 层以 `jobject / jclass` 句柄表示，需配对释放：
 
 | 条目 | `kind` | 键 | 值 |
 |------|--------|----|----|
-| 方法 | `MC_METHOD` | `M\|类名\|方法名\|参数形状\|分派模式`，构造器为 `M\|类名\|<init>\|参数形状\|0` | `jmethodID` + 返回/形参类型字符 + 目标类 global ref（静态调用需要） |
+| 方法 | `MC_METHOD` | `M\|类名\|方法名\|参数形状\|分派模式`，构造器为 `M\|类名\|<init>\|参数形状\|0` | `jmethodID` + 返回/形参类型字符 + 目标类 global ref（静态调用需要）；`mid==NULL` 为**负条目**，表示快路径已确认无解 |
 | 反射 | `MC_REFLECT` | `R\|类名\|方法名\|值形状\|wantStatic*2+isCtor` | `java.lang.reflect.Method` / `Constructor` global ref + 参数个数 |
 | 字段 | `MC_FIELD` | 读 `GR\|类名\|字段名`、`FR\|类名\|字段名`；写 `GW/FW\|类名\|字段名\|签名` | `jfieldID` + 写入用签名 + 所属类 global ref；`fid==NULL` 表示“已确认不存在” |
 | hasMethod | `MC_HASMETHOD` | `H\|类名\|方法名` | `class_has_method` 的布尔结果（含负结果） |
@@ -258,7 +258,7 @@ Java 对象在 C 层以 `jobject / jclass` 句柄表示，需配对释放：
 | `meta_key(buf, cap, parts, nparts, num)` | 快速拼键：依次 `memcpy` 各段，末尾追加 `num`（无意义传 0）；超容量返回 0（调用方降级为不缓存） |
 | `fast_shape(L, start, nargs, out, cap)` | **快路径**参数形状：只按 Lua 类型取 `I/J/D/S/Z/A/O`，与 `get_java_type_char` 一致（重载组合只取决于这些字符，与具体值无关） |
 | `reflect_shape(env, L, start, nargs, out, cap)` | **反射路径**参数形状：打分依赖取值，故整数用 4 位值域掩码（`'a'+mask`：byte/short/int/char），userdata 记为 `o<长度>:<类名>` |
-| `meta_get_method / meta_put_method` | 方法缓存读写；`owner` 传 NULL 表示不需要目标类引用（实例调用可省一次 `NewLocalRef/DeleteLocalRef`） |
+| `meta_get_method / meta_put_method / meta_put_method_none` | 方法缓存读写；`owner` 传 NULL 表示不需要目标类引用（实例调用可省一次 `NewLocalRef/DeleteLocalRef`）；`meta_put_method_none` 写入 `mid==NULL` 的负条目（快路径枚举无解，下次直接跳反射兜底，不再重跑 `4^nargs` 组合） |
 | `meta_get_reflect / meta_put_reflect` | 反射缓存读写；命中返回 `NewGlobalRef` 副本，调用方按原有逻辑 `DeleteGlobalRef` |
 | `meta_get_field / meta_put_field` | 字段缓存读写；`owner` 为字段所属类，缓存持其 global ref 以免类卸载后 `jfieldID` 失效 |
 | `meta_get_hasmethod / meta_put_hasmethod` | “类是否含某方法”的布尔缓存 |
@@ -266,6 +266,7 @@ Java 对象在 C 层以 `jobject / jclass` 句柄表示，需配对释放：
 
 复查要点：
 - **形状编码不能混用**：快路径结果只由 Lua 类型决定，反射打分还依赖数值范围与 userdata 运行时类，所以两者键名分开（`fast_shape` vs `reflect_shape`），否则会命中到另一套分派语义。
+- **负条目只在快路径真的试过时写入**（`useFastPath` 且 `cacheable`）：命中负条目会跳过签名枚举直接进反射兜底，与未命中时的最终行为一致，但省掉每轮 `4^nargs` 次失败 `GetMethodID`（每次还带一次 Java 异常抛出与清除）。
 - **形参类型必须随条目一起存**（`params[16]`），否则 `push_jni_args` 无法把标量装箱到 `Object` 形参。
 - 命中路径只能在锁内取引用副本（`NewLocalRef`/`NewGlobalRef`），不能把条目里的 `jobject` 直接交给调用方，否则条目被清空后会悬垂。
 - 键只含类名，同一二进制类名经不同 ClassLoader 加载时会被视为同一条目（与 `java.import` 的按名解析一致）；缓存条目持有首个类的 global ref，故对应的 `jmethodID/jfieldID` 始终有效。
