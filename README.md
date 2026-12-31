@@ -334,7 +334,7 @@ local d = calc.batch_sin(a)     -- 逐元素求正弦
 | 特殊函数 | batch_erf, batch_erfc, batch_tgamma, batch_lgamma |
 | 其他 | batch_sqrt, batch_cbrt, batch_pow, batch_atan2, batch_hypot |
 
-批量运算在数组长度 ≥ 4096 时自动启用 OpenMP 多线程（`OMP_NUM_THREADS` 可调）；四则运算走硬件 SIMD（x86 AVX2 4 宽 / ARM64 NEON 2 宽 / SSE2 回退），数学函数使用 Sleef 向量内核（x86 为 `d4_*avx2` 4 宽，ARM64 为 `d2_*advsimd` 2 宽；`batch_sqrt`/`batch_abs` 直接使用硬件指令），尾部元素与不支持的平台自动回退标量，结果一致。
+批量运算在数组长度 ≥ 4096 时自动启用 OpenMP 多线程（`OMP_NUM_THREADS` 可调）；四则运算走硬件 SIMD（x86 AVX2 4 宽 / ARM64 NEON 2 宽 / SSE2 回退），数学函数按平台做函数级选择：x86 全部使用 Sleef `d4_*avx2`（4 宽），ARM64 仅三角/双曲/对数等使用 Sleef `d2_*advsimd`，`sqrt`/`pow`/`exp` 系走 libm + OpenMP（实测 2 宽向量化不划算），`batch_abs` 直接使用硬件指令；尾部元素与不支持的平台自动回退标量，结果一致。
 
 ---
 

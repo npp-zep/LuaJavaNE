@@ -72,6 +72,11 @@
 #define MATH_FUNC_BINARY(func, x, y) func(x, y)
 #endif
 
+// 强制走 libm（不经过 Sleef 标量映射）：用于按函数关闭向量化时让编译器生成
+// 硬件指令（如 fsqrt）或调用更快的一元/二元 libm 实现。
+#define CALC_LIBM_U(func, x)       func(x)
+#define CALC_LIBM_B(func, x, y)    func(x, y)
+
 // ========== OpenMP 批量并行加速 ==========
 #if defined(CALC_USE_OPENMP)
   #include <omp.h>
@@ -182,6 +187,109 @@
   #define CALC_SLEEF_VB_hypot(x, y)  Sleef_hypotd2_u35advsimd((x), (y))
 #else
   #define CALC_SLEEF_VECTOR 0
+#endif
+
+/* ========== 函数级向量化开关（1 = Sleef 向量，0 = libm + OMP） ==========
+ * ARM64 依据（Termux/AArch64, N=1e6, OMP_NUM_THREADS=4, 预热后 7 次 best）：
+ *   sin : Sleef d2 0.0137s，快于 libm+OMP 0.0185s          → 1
+ *   sqrt: Sleef d2 0.0071s，慢于硬件 fsqrt+OMP 0.0035s     → 0
+ *   pow : Sleef d2 0.0424s，慢于 libm+OMP 0.0174s（d2 分支多）→ 0
+ *   exp : Sleef+OMP 0.0168s，慢于 libm+OMP 0.0109s（OMP 主导）→ 0
+ *   exp2/expm1 与 exp 同族，按同样结论关闭
+ *   log 系列未单独实测，保留 Sleef d2（多项式结构对 2 宽友好）
+ * x86 AVX2 为 4 宽，现有 Sleef 选择均无负优化实测，全部保持 1。
+ * 未启用 Sleef 时全部为 0，批量函数统一走 libm + OMP。 */
+
+/* ========== 函数级 OpenMP 开关（1 = 按元素并行，0 = 强制单线程） ==========
+ * ARM64 的 Sleef d2 三角函数非常便宜，线程调度/内存带宽争用会盖过并行收益：
+ * Termux/AArch64, N=1e6, OMP_NUM_THREADS=4 实测 sin 单线程 0.0137s、4 线程 0.0216s，
+ * 因此 sin/cos/tan 在 ARM64 上默认单线程（仍是 Sleef d2 向量化）。
+ * 其余函数并行收益明确（add 0.0238→0.0046，pow 0.0689→0.0174），保持并行。
+ * 若某设备上并行确实更快，把对应宏改回 1 即可。 */
+#define CALC_OMP_SEL_sin 1
+#define CALC_OMP_SEL_cos 1
+#define CALC_OMP_SEL_tan 1
+
+#if CALC_SLEEF_VECTOR
+  #define CALC_SEL_abs    1
+  #define CALC_SEL_sqrt   1
+  #define CALC_SEL_cbrt   1
+  #define CALC_SEL_exp    1
+  #define CALC_SEL_exp2   1
+  #define CALC_SEL_expm1  1
+  #define CALC_SEL_log    1
+  #define CALC_SEL_log10  1
+  #define CALC_SEL_log2   1
+  #define CALC_SEL_log1p  1
+  #define CALC_SEL_sin    1
+  #define CALC_SEL_cos    1
+  #define CALC_SEL_tan    1
+  #define CALC_SEL_asin   1
+  #define CALC_SEL_acos   1
+  #define CALC_SEL_atan   1
+  #define CALC_SEL_sinh   1
+  #define CALC_SEL_cosh   1
+  #define CALC_SEL_tanh   1
+  #define CALC_SEL_asinh  1
+  #define CALC_SEL_acosh  1
+  #define CALC_SEL_atanh  1
+  #define CALC_SEL_erf    1
+  #define CALC_SEL_erfc   1
+  #define CALC_SEL_tgamma 1
+  #define CALC_SEL_lgamma 1
+  #define CALC_SEL_pow    1
+  #define CALC_SEL_atan2  1
+  #define CALC_SEL_hypot  1
+  #if defined(CALC_SIMD_NEON)
+    /* ARM64：sqrt 用硬件 fsqrt，pow/exp 系向量化负优化，改走 libm + OMP */
+    #undef CALC_SEL_sqrt
+    #define CALC_SEL_sqrt 0
+    #undef CALC_SEL_pow
+    #define CALC_SEL_pow  0
+    #undef CALC_SEL_exp
+    #define CALC_SEL_exp  0
+    #undef CALC_SEL_exp2
+    #define CALC_SEL_exp2 0
+    #undef CALC_SEL_expm1
+    #define CALC_SEL_expm1 0
+    /* 三角函数：Sleef d2 已足够快，4 线程实测反而更慢，关闭 OMP */
+    #undef CALC_OMP_SEL_sin
+    #define CALC_OMP_SEL_sin 0
+    #undef CALC_OMP_SEL_cos
+    #define CALC_OMP_SEL_cos 0
+    #undef CALC_OMP_SEL_tan
+    #define CALC_OMP_SEL_tan 0
+  #endif
+#else
+  #define CALC_SEL_abs    0
+  #define CALC_SEL_sqrt   0
+  #define CALC_SEL_cbrt   0
+  #define CALC_SEL_exp    0
+  #define CALC_SEL_exp2   0
+  #define CALC_SEL_expm1  0
+  #define CALC_SEL_log    0
+  #define CALC_SEL_log10  0
+  #define CALC_SEL_log2   0
+  #define CALC_SEL_log1p  0
+  #define CALC_SEL_sin    0
+  #define CALC_SEL_cos    0
+  #define CALC_SEL_tan    0
+  #define CALC_SEL_asin   0
+  #define CALC_SEL_acos   0
+  #define CALC_SEL_atan   0
+  #define CALC_SEL_sinh   0
+  #define CALC_SEL_cosh   0
+  #define CALC_SEL_tanh   0
+  #define CALC_SEL_asinh  0
+  #define CALC_SEL_acosh  0
+  #define CALC_SEL_atanh  0
+  #define CALC_SEL_erf    0
+  #define CALC_SEL_erfc   0
+  #define CALC_SEL_tgamma 0
+  #define CALC_SEL_lgamma 0
+  #define CALC_SEL_pow    0
+  #define CALC_SEL_atan2  0
+  #define CALC_SEL_hypot  0
 #endif
 
 /* ========== 高质量伪随机数生成器：xoshiro256** ========== */
@@ -418,8 +526,8 @@ static int calc_batch_div(lua_State *L) {
     return 1;
 }
 
-/* ========== Sleef SIMD 批量一元函数 ========== */
-#define BATCH_UNARY(name, func) \
+/* ========== 批量一元/二元函数（标量实现，可注入函数映射） ========== */
+#define BATCH_UNARY_WITH(name, func, FMACRO) \
 static int calc_batch_##name(lua_State *L) { \
     CalcArray *a = (CalcArray*)luaL_checkudata(L, 1, CALC_ARRAY_META); \
     CalcArray *c = (CalcArray*)lua_newuserdatauv(L, CALC_ARRAY_SIZE(a->len), 0); \
@@ -431,13 +539,37 @@ static int calc_batch_##name(lua_State *L) { \
     int n = a->len; \
     CALC_OMP_PARALLEL_FOR \
     for (int i = 0; i < n; i++) { \
-        dc[i] = MATH_FUNC_UNARY(func, da[i]); \
+        dc[i] = FMACRO(func, da[i]); \
     } \
     return 1; \
 }
 
-/* ========== Sleef SIMD 批量二元函数 ========== */
-#define BATCH_BINARY(name, func) \
+/* 无向量能力时仍走 Sleef 标量映射（Sleef 关闭则为 libm） */
+#define BATCH_UNARY(name, func)      BATCH_UNARY_WITH(name, func, MATH_FUNC_UNARY)
+/* 按函数关闭向量化时强制 libm（如 sqrt 生成 fsqrt） */
+#define BATCH_UNARY_LIBM(name, func) BATCH_UNARY_WITH(name, func, CALC_LIBM_U)
+
+/* 函数级关闭 OpenMP 的版本：去掉 pragma，其余与 BATCH_UNARY_WITH 相同 */
+#define BATCH_UNARY_NOPAR_WITH(name, func, FMACRO) \
+static int calc_batch_##name(lua_State *L) { \
+    CalcArray *a = (CalcArray*)luaL_checkudata(L, 1, CALC_ARRAY_META); \
+    CalcArray *c = (CalcArray*)lua_newuserdatauv(L, CALC_ARRAY_SIZE(a->len), 0); \
+    c->len = a->len; \
+    luaL_getmetatable(L, CALC_ARRAY_META); \
+    lua_setmetatable(L, -2); \
+    double* __restrict da = a->data; \
+    double* __restrict dc = c->data; \
+    int n = a->len; \
+    for (int i = 0; i < n; i++) { \
+        dc[i] = FMACRO(func, da[i]); \
+    } \
+    return 1; \
+}
+#define BATCH_UNARY_NOPAR(name, func)      BATCH_UNARY_NOPAR_WITH(name, func, MATH_FUNC_UNARY)
+#define BATCH_UNARY_LIBM_NOPAR(name, func) BATCH_UNARY_NOPAR_WITH(name, func, CALC_LIBM_U)
+
+/* ========== Sleef 标量映射的批量二元函数 ========== */
+#define BATCH_BINARY_WITH(name, func, FMACRO) \
 static int calc_batch_##name(lua_State *L) { \
     CalcArray *a = (CalcArray*)luaL_checkudata(L, 1, CALC_ARRAY_META); \
     CalcArray *b = (CalcArray*)luaL_checkudata(L, 2, CALC_ARRAY_META); \
@@ -452,10 +584,13 @@ static int calc_batch_##name(lua_State *L) { \
     int n = a->len; \
     CALC_OMP_PARALLEL_FOR \
     for (int i = 0; i < n; i++) { \
-        dc[i] = MATH_FUNC_BINARY(func, da[i], db[i]); \
+        dc[i] = FMACRO(func, da[i], db[i]); \
     } \
     return 1; \
 }
+
+#define BATCH_BINARY(name, func)      BATCH_BINARY_WITH(name, func, MATH_FUNC_BINARY)
+#define BATCH_BINARY_LIBM(name, func) BATCH_BINARY_WITH(name, func, CALC_LIBM_B)
 
 /* ========== Sleef 向量批量函数（AVX2 4 宽 / NEON 2 宽，尾部标量回退） ========== */
 #if CALC_SLEEF_VECTOR
@@ -470,6 +605,27 @@ static int calc_batch_##name(lua_State *L) { \
     double* __restrict dc = c->data; \
     int n = a->len; \
     CALC_OMP_PARALLEL_FOR \
+    for (int i = 0; i < n; i += CALC_SLEEF_WIDTH) { \
+        if (i + CALC_SLEEF_WIDTH - 1 < n) { \
+            calc_vec v = CALC_VEC_LOAD(da + i); \
+            CALC_VEC_STORE(dc + i, CALC_SLEEF_V_##func(v)); \
+        } else { \
+            for (int j = i; j < n; j++) dc[j] = MATH_FUNC_UNARY(func, da[j]); \
+        } \
+    } \
+    return 1; \
+}
+
+#define BATCH_UNARY_VEC_NOPAR(name, func) \
+static int calc_batch_##name(lua_State *L) { \
+    CalcArray *a = (CalcArray*)luaL_checkudata(L, 1, CALC_ARRAY_META); \
+    CalcArray *c = (CalcArray*)lua_newuserdatauv(L, CALC_ARRAY_SIZE(a->len), 0); \
+    c->len = a->len; \
+    luaL_getmetatable(L, CALC_ARRAY_META); \
+    lua_setmetatable(L, -2); \
+    double* __restrict da = a->data; \
+    double* __restrict dc = c->data; \
+    int n = a->len; \
     for (int i = 0; i < n; i += CALC_SLEEF_WIDTH) { \
         if (i + CALC_SLEEF_WIDTH - 1 < n) { \
             calc_vec v = CALC_VEC_LOAD(da + i); \
@@ -508,46 +664,65 @@ static int calc_batch_##name(lua_State *L) { \
 }
 #else
 #define BATCH_UNARY_VEC(name, func)  BATCH_UNARY(name, func)
+#define BATCH_UNARY_VEC_NOPAR(name, func) BATCH_UNARY_NOPAR(name, func)
 #define BATCH_BINARY_VEC(name, func) BATCH_BINARY(name, func)
 #endif
+
+/* 按 CALC_SEL_<func> 在“Sleef 向量”与“libm + OMP”之间选择实现 */
+#define CALC_CAT_(a, b) a##b
+#define CALC_CAT(a, b)  CALC_CAT_(a, b)
+#define CALC_UNARY_IMPL_1  BATCH_UNARY_VEC
+#define CALC_UNARY_IMPL_0  BATCH_UNARY_LIBM
+#define CALC_BINARY_IMPL_1 BATCH_BINARY_VEC
+#define CALC_BINARY_IMPL_0 BATCH_BINARY_LIBM
+#define BATCH_UNARY_AUTO(sel, name, func)  CALC_CAT(CALC_UNARY_IMPL_, sel)(name, func)
+#define BATCH_BINARY_AUTO(sel, name, func) CALC_CAT(CALC_BINARY_IMPL_, sel)(name, func)
+
+/* 同时受“向量开关”和“OMP 开关”控制的一元函数（OMP=0 时用单线程变体） */
+#define CALC_UNARY_NP_1 BATCH_UNARY_VEC_NOPAR
+#define CALC_UNARY_NP_0 BATCH_UNARY_LIBM_NOPAR
+#define CALC_UNARY_OMP_1(sel, name, func) BATCH_UNARY_AUTO(sel, name, func)
+#define CALC_UNARY_OMP_0(sel, name, func) CALC_CAT(CALC_UNARY_NP_, sel)(name, func)
+#define BATCH_UNARY_AUTO_OMP(osel, sel, name, func) \
+    CALC_CAT(CALC_UNARY_OMP_, osel)(sel, name, func)
 
 /* ========== 辅助内联函数（用于无标准库函数的情形） ========== */
 static inline double calc_deg_impl(double x) { return x * 180.0 / M_PI; }
 static inline double calc_rad_impl(double x) { return x * M_PI / 180.0; }
 
 /* ========== 生成全部一元批量函数 ========== */
-BATCH_UNARY_VEC(abs,    fabs)
+BATCH_UNARY_AUTO(CALC_SEL_abs, abs, fabs)
 BATCH_UNARY(floor,  floor)
 BATCH_UNARY(ceil,   ceil)
 BATCH_UNARY(round,  round)
 BATCH_UNARY(trunc,  trunc)
 BATCH_UNARY(rint,   rint)
 BATCH_UNARY(nearbyint, nearbyint)
-BATCH_UNARY_VEC(sqrt,   sqrt)
-BATCH_UNARY_VEC(cbrt,   cbrt)
-BATCH_UNARY_VEC(exp,    exp)
-BATCH_UNARY_VEC(exp2,   exp2)
-BATCH_UNARY_VEC(expm1,  expm1)
-BATCH_UNARY_VEC(log,    log)
-BATCH_UNARY_VEC(log10,  log10)
-BATCH_UNARY_VEC(log2,   log2)
-BATCH_UNARY_VEC(log1p,  log1p)
-BATCH_UNARY_VEC(sin,    sin)
-BATCH_UNARY_VEC(cos,    cos)
-BATCH_UNARY_VEC(tan,    tan)
-BATCH_UNARY_VEC(asin,   asin)
-BATCH_UNARY_VEC(acos,   acos)
-BATCH_UNARY_VEC(atan,   atan)
-BATCH_UNARY_VEC(sinh,   sinh)
-BATCH_UNARY_VEC(cosh,   cosh)
-BATCH_UNARY_VEC(tanh,   tanh)
-BATCH_UNARY_VEC(asinh,  asinh)
-BATCH_UNARY_VEC(acosh,  acosh)
-BATCH_UNARY_VEC(atanh,  atanh)
-BATCH_UNARY_VEC(erf,    erf)
-BATCH_UNARY_VEC(erfc,   erfc)
-BATCH_UNARY_VEC(tgamma, tgamma)
-BATCH_UNARY_VEC(lgamma, lgamma)
+BATCH_UNARY_AUTO(CALC_SEL_sqrt,   sqrt,   sqrt)
+BATCH_UNARY_AUTO(CALC_SEL_cbrt,   cbrt,   cbrt)
+BATCH_UNARY_AUTO(CALC_SEL_exp,    exp,    exp)
+BATCH_UNARY_AUTO(CALC_SEL_exp2,   exp2,   exp2)
+BATCH_UNARY_AUTO(CALC_SEL_expm1,  expm1,  expm1)
+BATCH_UNARY_AUTO(CALC_SEL_log,    log,    log)
+BATCH_UNARY_AUTO(CALC_SEL_log10,  log10,  log10)
+BATCH_UNARY_AUTO(CALC_SEL_log2,   log2,   log2)
+BATCH_UNARY_AUTO(CALC_SEL_log1p,  log1p,  log1p)
+BATCH_UNARY_AUTO_OMP(CALC_OMP_SEL_sin, CALC_SEL_sin, sin, sin)
+BATCH_UNARY_AUTO_OMP(CALC_OMP_SEL_cos, CALC_SEL_cos, cos, cos)
+BATCH_UNARY_AUTO_OMP(CALC_OMP_SEL_tan, CALC_SEL_tan, tan, tan)
+BATCH_UNARY_AUTO(CALC_SEL_asin,   asin,   asin)
+BATCH_UNARY_AUTO(CALC_SEL_acos,   acos,   acos)
+BATCH_UNARY_AUTO(CALC_SEL_atan,   atan,   atan)
+BATCH_UNARY_AUTO(CALC_SEL_sinh,   sinh,   sinh)
+BATCH_UNARY_AUTO(CALC_SEL_cosh,   cosh,   cosh)
+BATCH_UNARY_AUTO(CALC_SEL_tanh,   tanh,   tanh)
+BATCH_UNARY_AUTO(CALC_SEL_asinh,  asinh,  asinh)
+BATCH_UNARY_AUTO(CALC_SEL_acosh,  acosh,  acosh)
+BATCH_UNARY_AUTO(CALC_SEL_atanh,  atanh,  atanh)
+BATCH_UNARY_AUTO(CALC_SEL_erf,    erf,    erf)
+BATCH_UNARY_AUTO(CALC_SEL_erfc,   erfc,   erfc)
+BATCH_UNARY_AUTO(CALC_SEL_tgamma, tgamma, tgamma)
+BATCH_UNARY_AUTO(CALC_SEL_lgamma, lgamma, lgamma)
 BATCH_UNARY(logb,   logb)
 
 /* ========== 角度转换（不使用 Sleef，保留内联） ========== */
@@ -584,9 +759,9 @@ static int calc_batch_rad(lua_State *L) {
 }
 
 /* ========== 生成全部二元批量函数（不含四则） ========== */
-BATCH_BINARY_VEC(pow,       pow)
-BATCH_BINARY_VEC(atan2,     atan2)
-BATCH_BINARY_VEC(hypot,     hypot)
+BATCH_BINARY_AUTO(CALC_SEL_pow,   pow,   pow)
+BATCH_BINARY_AUTO(CALC_SEL_atan2, atan2, atan2)
+BATCH_BINARY_AUTO(CALC_SEL_hypot, hypot, hypot)
 BATCH_BINARY(copysign,  copysign)
 BATCH_BINARY(fmod,      fmod)
 BATCH_BINARY(remainder, remainder)
