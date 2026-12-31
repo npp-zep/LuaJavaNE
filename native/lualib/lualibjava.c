@@ -1217,7 +1217,9 @@ static jclass resolve_class(JNIEnv* env, const char* className) {
 // 成功返回 1（结果已压栈），找不到方法返回 -1，调用抛出异常返回 -2（错误信息已压栈）。
 static int invoke_reflective_core(lua_State* L, JNIEnv* env, jclass cls, jobject obj,
                                   const char* name, int wantStatic, int isCtor,
-                                  int startIdx, int nargs, int selfIdx) {
+                                  int startIdx, int nargs, int selfIdx,
+                                  int retThisHint, int* reusedOut) {
+    if (reusedOut) *reusedOut = 0;
     // ---- 反射解析缓存 ----
     // 键 = 类名|方法名|静态性|是否构造器|实参值形状。命中时跳过 getMethods()/getConstructors()
     // 全扫描与打分，直接复用上次选出的 Method/Constructor 对象（与本函数 Phase 2 语义一致）。
@@ -1244,10 +1246,11 @@ static int invoke_reflective_core(lua_State* L, JNIEnv* env, jclass cls, jobject
 
     jobject best = NULL;          // 全局引用：方法/构造器对象
     jsize bestPcount = 0;
-    // 该条目上次是否“返回了接收者本身”：1 时只需一次身份校验即可跳过值转换链
-    int retThisHint = 0;
-    int fromCache = rkey[0] && (best = meta_get_reflect(env, rkey, &bestPcount, &retThisHint)) != NULL;
-    if (!fromCache) retThisHint = 0;   // 复位：未命中时 meta_get_reflect 未写回
+    // 该条目上次是否“返回了接收者本身”：1 时只需一次身份校验即可跳过值转换链。
+    // 初值来自调用方（快路径负条目上镜像的同一结论），命中反射条目时以条目为准。
+    int cachedRetThis = 0;
+    int fromCache = rkey[0] && (best = meta_get_reflect(env, rkey, &bestPcount, &cachedRetThis)) != NULL;
+    if (fromCache) retThisHint = cachedRetThis;
 
     // ---- Phase 1: 打分选最佳候选（缓存命中时跳过） ----
     if (!fromCache) {
@@ -1437,12 +1440,7 @@ static int invoke_reflective_core(lua_State* L, JNIEnv* env, jclass cls, jobject
                         }
                         if (result.l) (*env)->DeleteLocalRef(env, result.l);
                         pushed = 1;
-                        // 回写观测结论：只有真的复用了接收者才记 1（对应值转换链允许复用的分支），
-                        // 从而保证 1 一定不会出现在 String/数字/布尔/容器这类会被转成 Lua 原生值的返回上
-                        if (selfIdx > 0 && rkey[0]) {
-                            int v = reused ? 1 : -1;
-                            if (v != retThisHint) meta_set_ret_this(rkey, MC_REFLECT, v);
-                        }
+                        if (reusedOut) *reusedOut = reused;
                         break;
                     }
                 }
@@ -1465,6 +1463,13 @@ static int invoke_reflective_core(lua_State* L, JNIEnv* env, jclass cls, jobject
     free(pcs);
     // 已解析出有效 jmethodID 时写入缓存，后续同形状调用可跳过 Phase 1 扫描
     if (!fromCache && jm && rkey[0]) meta_put_reflect(env, rkey, best, bestPcount);
+    // 回写“返回 this”结论。必须放在 meta_put_reflect 之后：首次调用时条目此刻才建立，
+    // 否则写不进去，标志会晚一轮才生效。只有真的复用了接收者才记 1（对应值转换链允许
+    // 复用的分支），从而保证 1 不会出现在 String/数字/布尔/容器这类会被转成 Lua 原生值的返回上。
+    if (selfIdx > 0 && rkey[0] && reusedOut) {
+        int v = *reusedOut ? 1 : -1;
+        if (v != cachedRetThis) meta_set_ret_this(rkey, MC_REFLECT, v);
+    }
     (*env)->DeleteGlobalRef(env, best);
     (*env)->DeleteLocalRef(env, modCls);
     (*env)->DeleteLocalRef(env, execCls);
@@ -1477,16 +1482,20 @@ static int invoke_reflective_core(lua_State* L, JNIEnv* env, jclass cls, jobject
     return pushed;
 }
 
-// 实例/静态方法反射兜底（isCtor=0）
+// 实例/静态方法反射兜底（isCtor=0）。retThisHint 为调用方已知的“返回 this”结论
+// （通常是快路径负条目上镜像的同一结论），命中反射条目时以条目自身为准；
+// reusedOut 回报本次是否复用了接收者 userdata（可传 NULL）。
 static int invoke_reflective(lua_State* L, JNIEnv* env, jclass cls, jobject obj,
                              const char* name, int wantStatic,
-                             int startIdx, int nargs, int selfIdx) {
-    return invoke_reflective_core(L, env, cls, obj, name, wantStatic, 0, startIdx, nargs, selfIdx);
+                             int startIdx, int nargs, int selfIdx,
+                             int retThisHint, int* reusedOut) {
+    return invoke_reflective_core(L, env, cls, obj, name, wantStatic, 0, startIdx, nargs,
+                                  selfIdx, retThisHint, reusedOut);
 }
 
 // 构造器反射兜底（isCtor=1）：成功时已把 new 出的对象压栈并返回 1（无接收者，selfIdx 恒为 -1）
 static int invoke_reflective_ctor(lua_State* L, JNIEnv* env, jclass cls, int startIdx, int nargs) {
-    return invoke_reflective_core(L, env, cls, NULL, NULL, 0, 1, startIdx, nargs, -1);
+    return invoke_reflective_core(L, env, cls, NULL, NULL, 0, 1, startIdx, nargs, -1, 0, NULL);
 }
 
 // 判断类（含继承链上的 public 方法）是否存在名为 name 的方法。
@@ -1965,10 +1974,10 @@ static int method_lookup_call(lua_State* L) {
     free(tmpName);
 
     int cachedMiss = 0;   // 命中负条目：快路径已确认无解，直接交给反射兜底
+    int cachedRetThis = 0; // 该条目上次观测到的“返回 this”结论（负条目上是反射结果的镜像）
     if (cacheable) {
         jclass owner = NULL;
         int cachedStatic = 0, cachedN = 0;
-        int cachedRetThis = 0;
         // 实例调用（isStatic == 0）不需要目标类引用
         jobject* ownerOut = (ml->isStatic == 0) ? NULL : &owner;
         if (meta_get_method(env, mkey, &method, ownerOut, &cachedStatic, &returnType, paramTypes,
@@ -2016,10 +2025,14 @@ static int method_lookup_call(lua_State* L) {
 
     // 关键修改：常规方法查找失败，尝试反射调用（支持任意返回类型，如 java.math 的方法）
     if (!method) {
+        // 快路径负条目命中的就是这条路径：负条目上镜像了反射条目学到的“返回 this”结论，
+        // 这里直接当提示传给反射兜底（反射条目存在时仍以条目为准）
         if (ml->isStatic == 1 || ml->isStatic == -1) {
             // isStatic==-1 时 cls 可能已被重赋值为 Class 对象的类，静态查找需用原类
             jclass scls = (ml->isStatic == 1) ? cls : (jclass)ml->obj;
-            int pushed = invoke_reflective(L, env, scls, NULL, ml->methodName, 1, firstArgIdx, nargs, selfIdx);
+            int reused = 0;
+            int pushed = invoke_reflective(L, env, scls, NULL, ml->methodName, 1,
+                                           firstArgIdx, nargs, selfIdx, cachedRetThis, &reused);
             if (pushed == -2) {
                 if (cls && (jobject)cls != ml->obj) (*env)->DeleteLocalRef(env, cls);
                 return lua_error(L);
@@ -2030,12 +2043,20 @@ static int method_lookup_call(lua_State* L) {
             }
         }
         if (ml->isStatic == 0 || ml->isStatic == -1) {
-            int pushed = invoke_reflective(L, env, cls, ml->obj, ml->methodName, 0, firstArgIdx, nargs, selfIdx);
+            int reused = 0;
+            int pushed = invoke_reflective(L, env, cls, ml->obj, ml->methodName, 0,
+                                           firstArgIdx, nargs, selfIdx, cachedRetThis, &reused);
             if (pushed == -2) {
                 if (cls && (jobject)cls != ml->obj) (*env)->DeleteLocalRef(env, cls);
                 return lua_error(L);
             }
             if (pushed != -1) {
+                // 把这轮观测到的结论镜像到快路径负条目上：下次命中负条目就能直接把提示
+                // 交给反射兜底，不必等反射条目再学一遍
+                if (cacheable && selfIdx > 0) {
+                    int v = reused ? 1 : -1;
+                    if (v != cachedRetThis) meta_set_ret_this(mkey, MC_METHOD, v);
+                }
                 if (cls && (jobject)cls != ml->obj) (*env)->DeleteLocalRef(env, cls);
                 return pushed;
             }
