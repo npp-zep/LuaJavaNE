@@ -58,7 +58,7 @@ Java 对象在 C 层以 `jobject / jclass` 句柄表示，需配对释放：
 | `ProxyHandler { L, tableRef }` | 代理 handler 的 Lua 表引用 |
 | `JavaUserdata { obj, cls, isClass, clsName }`（`lualibjava_internal.h`） | `Java.Object` / `Java.Class` userdata 的公共布局；`clsName` 为惰性缓存的类名 |
 | `JavaTable { obj, isList }` | Java `Map`/`List` 惰性容器 userdata |
-| `MetaCacheEntry { next, hash, kind, key, mid, ownerRef, isStatic, nparams, ret, params, execRef, execCount, found, fid, fsig }` | JNI 元数据缓存条目；`kind` 取 `MC_METHOD / MC_REFLECT / MC_FIELD / MC_HASMETHOD`，四类共用一张表（见 1.14） |
+| `MetaCacheEntry { next, hash, kind, key, mid, ownerRef, isStatic, nparams, ret, params, execRef, execCount, found, fid, fsig, retThis }` | JNI 元数据缓存条目；`kind` 取 `MC_METHOD / MC_REFLECT / MC_FIELD / MC_HASMETHOD`，四类共用一张表（见 1.14）；`retThis` 记录“返回值是否为接收者本身”（见 1.15） |
 | `JAVACLASS_META / JAVAOBJECT_META / METHODLOOKUP_META / JAVAARRAY_META / JAVATABLE_META` | 5 张元表名 |
 | `JAVA_SIG_BUF_SIZE` (512) | JNI 签名缓冲尺寸 |
 | `JAVA_MAX_FAST_ARGS` (6) | 快速签名枚举路径的参数上限；超出直奔反射路径（组合枚举 4^nargs 会爆炸） |
@@ -131,7 +131,7 @@ Java 对象在 C 层以 `jobject / jclass` 句柄表示，需配对释放：
 | `invoke_reflective_ctor(...)` | `isCtor=1` 薄包（构造器，成功时已压栈 new 出的对象） |
 | `class_has_method(env, cls, name)` | 查类（含继承）public 方法中是否存在 `name`；供 `java_object_index` 实现“**方法优先于字段**”（如 `BigDecimal.scale()` 调用方法而非读私有字段） |
 | `method_lookup_call(L)` | `Java.MethodLookup` 的 `__call`。流程：剥离冒号传入的 self（实例）或类（`isStatic` 为 `1/-1`），实例 self 的栈位置记入 `selfIdx`（返回值是 this 时复用，见 1.15）；按 `M|类名|方法名|参数形状|分派模式` 查元数据缓存，**命中则直接 `invoke_with_mid` 调用**（实例调用连 `GetObjectClass` 都不做，也不取目标类引用）；未命中走快速路径 `try_find_method`，成功后写回缓存并用 `invoke_with_mid` 调用；仍失败走 `invoke_reflective`（`-1` 时静态与实例各试一次）；最后 `method not found: <名>`。清除失败/异常路径上临时 `cls` 局部引用 |
-| `invoke_with_mid(L, env, target, owner, mid, isStatic, ret, params, firstArgIdx, nargs, name, selfIdx)` | 用已解析的 `jmethodID` 调用：按 `params` 打包/装箱参数、按 `ret` 选 `Call*MethodA`、结果交 `push_java_result`。返回压栈个数，Java 异常时压错误串返回 `-2`（调用方 `lua_error`）。快速路径与缓存命中共用，避免两套调用代码行为漂移；`selfIdx` 为接收者 userdata 的栈位置（见 1.15） |
+| `invoke_with_mid(L, env, target, owner, mid, isStatic, ret, params, firstArgIdx, nargs, name, selfIdx, retThisHint, int* reused)` | 用已解析的 `jmethodID` 调用：按 `params` 打包/装箱参数、按 `ret` 选 `Call*MethodA`、结果交 `push_java_result`。返回压栈个数，Java 异常时压错误串返回 `-2`（调用方 `lua_error`）。快速路径与缓存命中共用，避免两套调用代码行为漂移；`selfIdx` 为接收者 userdata 的栈位置，`retThisHint == 1` 时只做一次 `IsSameObject` 就复用并跳过值转换链，`reused` 回报本次是否复用（见 1.15） |
 
 复查要点（改动 `method_lookup_call` 时）：
 - 缓存键的“类名”必须与未命中时解析用的类一致：实例方法取目标对象的类，静态方法取 `ml->obj`（`isStatic==-1` 时键按第一次分派前的类生成，条目里记录真正的 `actualIsStatic`）。
@@ -258,8 +258,8 @@ Java 对象在 C 层以 `jobject / jclass` 句柄表示，需配对释放：
 | `meta_key(buf, cap, parts, nparts, num)` | 快速拼键：依次 `memcpy` 各段，末尾追加 `num`（无意义传 0）；超容量返回 0（调用方降级为不缓存） |
 | `fast_shape(L, start, nargs, out, cap)` | **快路径**参数形状：只按 Lua 类型取 `I/J/D/S/Z/A/O`，与 `get_java_type_char` 一致（重载组合只取决于这些字符，与具体值无关） |
 | `reflect_shape(env, L, start, nargs, out, cap)` | **反射路径**参数形状：打分依赖取值，故整数用 4 位值域掩码（`'a'+mask`：byte/short/int/char），userdata 记为 `o<长度>:<类名>` |
-| `meta_get_method / meta_put_method / meta_put_method_none` | 方法缓存读写；`owner` 传 NULL 表示不需要目标类引用（实例调用可省一次 `NewLocalRef/DeleteLocalRef`）；`meta_put_method_none` 写入 `mid==NULL` 的负条目（快路径枚举无解，下次直接跳反射兜底，不再重跑 `4^nargs` 组合） |
-| `meta_get_reflect / meta_put_reflect` | 反射缓存读写；命中返回 `NewGlobalRef` 副本，调用方按原有逻辑 `DeleteGlobalRef` |
+| `meta_get_method / meta_put_method / meta_put_method_none` | 方法缓存读写；`owner` 传 NULL 表示不需要目标类引用（实例调用可省一次 `NewLocalRef/DeleteLocalRef`）；`meta_put_method_none` 写入 `mid==NULL` 的负条目（快路径枚举无解，下次直接跳反射兜底，不再重跑 `4^nargs` 组合）；`meta_get_method` 顺带回传 `retThis` 标志（见 1.15） |
+| `meta_get_reflect / meta_put_reflect` | 反射缓存读写；命中返回 `NewGlobalRef` 副本，调用方按原有逻辑 `DeleteGlobalRef`；同样回传 `retThis` 标志 |
 | `meta_get_field / meta_put_field` | 字段缓存读写；`owner` 为字段所属类，缓存持其 global ref 以免类卸载后 `jfieldID` 失效 |
 | `meta_get_hasmethod / meta_put_hasmethod` | “类是否含某方法”的布尔缓存 |
 | `meta_release / meta_clear_locked / meta_find_locked / meta_insert_locked` | 释放条目（global ref + key）、清空全表、查找、插入（超限先清空） |
@@ -281,13 +281,22 @@ Java 里 `return this` 的方法（`StringBuilder#append`、`Buffer#flip` 等）
 | `method_lookup_call` | 冒号语法剥离实例 self 时记下 `selfIdx = firstArgIdx`（通常 2）；`Java.Class` 剥离的 self 不记录（类 ud 不是 `Java.Object`） |
 | `invoke_with_mid(..., selfIdx)` / `push_java_result(..., selfIdx)` | 透传；仅 `default`（引用返回）分支使用 |
 | `invoke_reflective_core(..., selfIdx)` → `push_boxed_object_ex(..., selfIdx)` | 反射兜底同样的透传（`StringBuilder` 这类返回具体类型的方法走这里）；构造器传 `-1` |
-| `push_java_arg_ex(L, env, arg, selfIdx)`（`luajava.c`） | `push_java_arg` 的实现体，末尾交 `java_table_dispatch_ex` |
-| `java_table_dispatch_ex(L, obj, selfIdx)` | `Map`/`List` 判定之后、`new_java_object_ud` 之前比对 `IsSameObject(self->obj, obj)`，相同则 `lua_pushvalue(L, selfIdx)` |
+| `push_java_arg_ex(L, env, arg, selfIdx, int* reused)`（`luajava.c`） | `push_java_arg` 的实现体，末尾交 `java_table_dispatch_ex`；`reused` 上报是否真的复用了接收者 |
+| `java_table_dispatch_ex(L, obj, selfIdx, int* reused)` | `Map`/`List` 判定之后、`new_java_object_ud` 之前比对 `IsSameObject(self->obj, obj)`，相同则 `lua_pushvalue(L, selfIdx)` 并置 `*reused = 1` |
+| `meta_get_method(..., int* retThis)` / `meta_get_reflect(..., int* retThis)` | 取出条目上记录的“返回 this”标志（`0` 未知 / `1` 上次复用了接收者 / `-1` 上次不是） |
+| `meta_set_ret_this(key, kind, v)` | 回写标志。**只在值变化时调用**（否则每次调用都多一次哈希查找）；条目不存在时静默忽略（如参数过多没有缓存） |
+
+**标志的语义与不变式**（`MetaCacheEntry.retThis`）：
+- `1` 只在该次调用**真的走了复用分支**时写入，因此它一定意味着“这个返回值不会被转成 `String`/数字/布尔/容器”，可以直接跳过 `push_java_arg_ex` / `push_boxed_object_ex` 的整条转换链（约 20 次 JNI 调用），只留一次 `IsSameObject` 校验。
+- 命中 `1` 时仍要做 `IsSameObject`：方法可能这次返回的是别的对象。校验失败就落回常规转换链，并把标志降级为 `-1`。
+- `-1` 不省任何工作，只是让后续调用不再重复做“是否复用”的推断。
+- 快速路径（`invoke_with_mid`，返回 `Object` 签名）与反射兜底（`invoke_reflective_core`，返回具体类型如 `StringBuilder`）各自在自己的缓存条目上记这个标志，互不影响。
 
 复查要点：
 - **必须放在转换链末端**：`String`/数字/布尔/`Character`/`Map`/`List`/数组要按原规则转成 Lua 原生值（`String#intern()` 返回自身时仍得是 Lua 字符串），所以复用判定只能在“确认要包成普通对象 userdata”的那一步做。
 - 接收者位置只在冒号语法剥离成功时才有效（点号 `sb.append(x)` 没有 self 在栈上，`selfIdx` 为 `-1`，退化为原行为）。
 - 复用只是多压一份同一个 userdata 的引用，原有的 `__gc` 与引用语义不变；不要为此额外 `NewGlobalRef`。
+- **标志与复用判定必须按接收者分离**：`retThis` 是“按方法+形状”记的，但复用始终是 `IsSameObject(接收者, 返回值)`，两个实例交替调用不会串（`TestBridgeTest#luaReusesUserdataWhenJavaReturnsThis` 覆盖）。新增值转换入口时，别忘了把 `reused` 上报出来，否则标志学不到东西（不会错误复用，只是白跑一遍转换链）。
 
 ---
 
