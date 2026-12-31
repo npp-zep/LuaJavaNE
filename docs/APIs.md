@@ -25,9 +25,16 @@
 
 `calc` 是一个完整的 C99 `<math.h>` 包装库，支持标量运算和批量数组运算。批量运算叠加三层加速：
 
-- **手写 SIMD**（x86_64 AVX2 / arm64 NEON）：四则运算 `batch_add/sub/mul/div`
-- **Sleef 向量内核**（`Sleef_*d4_*avx2`）：数学函数，`batch_sqrt`/`batch_abs` 直接使用硬件指令
+- **硬件 SIMD 四则运算**：x86_64 AVX2（4 宽 double）、ARM64 NEON（2 宽 double）、SSE2 回退
+- **Sleef 向量内核**：x86_64 使用 `Sleef_*d4_*avx2`（4 宽），ARM64 使用 `Sleef_*d2_*advsimd`（2 宽，CMake 自动检测）；`batch_sqrt`/`batch_abs` 直接使用硬件指令
 - **OpenMP**：元素数 ≥ 4096 时自动多线程（`OMP_NUM_THREADS` 可调）
+
+| 平台 | 四则运算 | 批量数学函数 |
+|---|---|---|
+| x86_64（编译 `-mavx2 -mfma`） | AVX2，4 宽 | Sleef AVX2，4 宽 |
+| x86_64（仅 SSE2） | SSE2，2 宽 | 标量 libm |
+| ARM64 / AArch64 | NEON，2 宽 | Sleef AdvSIMD，2 宽（库不含该符号时回退标量） |
+| 其他 | 标量 | 标量 libm |
 
 未启用 Sleef（未找到 `sleef.h` + `libsleef`）或未启用 OpenMP 时自动回退标量/单线程，结果一致；两者都可在配置时显式关闭：`-DLUAJAVA_ENABLE_SLEEF=OFF`、`-DLUAJAVA_ENABLE_OPENMP=OFF`。
 

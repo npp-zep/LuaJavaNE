@@ -90,8 +90,11 @@
 #define M_E  2.71828182845904523536
 #endif
 
-/* ========== 手工 SIMD 特性检测（用于四则运算） ========== */
-#if defined(__AVX__)
+/* ========== 手工 SIMD 特性检测（四则运算 + Sleef 向量后端） ========== */
+#if defined(__aarch64__)
+  #include <arm_neon.h>
+  #define CALC_SIMD_NEON 1
+#elif defined(__AVX__)
   #include <immintrin.h>
   #define CALC_SIMD_AVX 1
 #elif defined(__SSE2__)
@@ -99,42 +102,84 @@
   #define CALC_SIMD_SSE2 1
 #endif
 
-/* ========== Sleef 向量 API（AVX2，4 宽） ==========
- * 标量 Sleef 不会向量化且比 libm 慢；这里改用 Sleef 的 d4 向量函数，
- * 由编译器生成 AVX2 指令，一次处理 4 个 double。 */
+/* ========== Sleef 向量 API ==========
+ * x86_64：Sleef d4 AVX2 向量函数，一次处理 4 个 double；
+ * AArch64：Sleef d2 AdvSIMD（NEON）向量函数，一次处理 2 个 double。
+ * 两条路径统一为 calc_vec + CALC_VEC_* + CALC_SLEEF_V_*，批量宏无需分支。 */
 #if defined(CALC_USE_SLEEF) && defined(CALC_SIMD_AVX)
   #define CALC_SLEEF_VECTOR 1
+  #define CALC_SLEEF_WIDTH 4
+  typedef __m256d calc_vec;
+  #define CALC_VEC_LOAD(p)      _mm256_loadu_pd(p)
+  #define CALC_VEC_STORE(p, v)  _mm256_storeu_pd((p), (v))
 
-  #define CALC_SLEEF_V4_fabs(x)     _mm256_andnot_pd(_mm256_set1_pd(-0.0), (x))
-  #define CALC_SLEEF_V4_sqrt(x)     _mm256_sqrt_pd(x)   /* 硬件 sqrtpd，比 Sleef u35 更快且更精确 */
-  #define CALC_SLEEF_V4_cbrt(x)     Sleef_cbrtd4_u10avx2(x)
-  #define CALC_SLEEF_V4_exp(x)      Sleef_expd4_u10avx2(x)
-  #define CALC_SLEEF_V4_exp2(x)     Sleef_exp2d4_u10avx2(x)
-  #define CALC_SLEEF_V4_expm1(x)    Sleef_expm1d4_u10avx2(x)
-  #define CALC_SLEEF_V4_log(x)      Sleef_logd4_u10avx2(x)
-  #define CALC_SLEEF_V4_log10(x)    Sleef_log10d4_u10avx2(x)
-  #define CALC_SLEEF_V4_log2(x)     Sleef_log2d4_u10avx2(x)
-  #define CALC_SLEEF_V4_log1p(x)    Sleef_log1pd4_u10avx2(x)
-  #define CALC_SLEEF_V4_sin(x)      Sleef_sind4_u10avx2(x)
-  #define CALC_SLEEF_V4_cos(x)      Sleef_cosd4_u10avx2(x)
-  #define CALC_SLEEF_V4_tan(x)      Sleef_tand4_u10avx2(x)
-  #define CALC_SLEEF_V4_asin(x)     Sleef_asind4_u10avx2(x)
-  #define CALC_SLEEF_V4_acos(x)     Sleef_acosd4_u10avx2(x)
-  #define CALC_SLEEF_V4_atan(x)     Sleef_atand4_u10avx2(x)
-  #define CALC_SLEEF_V4_sinh(x)     Sleef_sinhd4_u10avx2(x)
-  #define CALC_SLEEF_V4_cosh(x)     Sleef_coshd4_u10avx2(x)
-  #define CALC_SLEEF_V4_tanh(x)     Sleef_tanhd4_u10avx2(x)
-  #define CALC_SLEEF_V4_asinh(x)    Sleef_asinhd4_u10avx2(x)
-  #define CALC_SLEEF_V4_acosh(x)    Sleef_acoshd4_u10avx2(x)
-  #define CALC_SLEEF_V4_atanh(x)    Sleef_atanhd4_u10avx2(x)
-  #define CALC_SLEEF_V4_erf(x)      Sleef_erfd4_u10avx2(x)
-  #define CALC_SLEEF_V4_erfc(x)     Sleef_erfcd4_u15avx2(x)
-  #define CALC_SLEEF_V4_tgamma(x)   Sleef_tgammad4_u10avx2(x)
-  #define CALC_SLEEF_V4_lgamma(x)   Sleef_lgammad4_u10avx2(x)
+  #define CALC_SLEEF_V_fabs(x)     _mm256_andnot_pd(_mm256_set1_pd(-0.0), (x))
+  #define CALC_SLEEF_V_sqrt(x)     _mm256_sqrt_pd(x)   /* 硬件 sqrtpd，比 Sleef u35 更快且更精确 */
+  #define CALC_SLEEF_V_cbrt(x)     Sleef_cbrtd4_u10avx2(x)
+  #define CALC_SLEEF_V_exp(x)      Sleef_expd4_u10avx2(x)
+  #define CALC_SLEEF_V_exp2(x)     Sleef_exp2d4_u10avx2(x)
+  #define CALC_SLEEF_V_expm1(x)    Sleef_expm1d4_u10avx2(x)
+  #define CALC_SLEEF_V_log(x)      Sleef_logd4_u10avx2(x)
+  #define CALC_SLEEF_V_log10(x)    Sleef_log10d4_u10avx2(x)
+  #define CALC_SLEEF_V_log2(x)     Sleef_log2d4_u10avx2(x)
+  #define CALC_SLEEF_V_log1p(x)    Sleef_log1pd4_u10avx2(x)
+  #define CALC_SLEEF_V_sin(x)      Sleef_sind4_u10avx2(x)
+  #define CALC_SLEEF_V_cos(x)      Sleef_cosd4_u10avx2(x)
+  #define CALC_SLEEF_V_tan(x)      Sleef_tand4_u10avx2(x)
+  #define CALC_SLEEF_V_asin(x)     Sleef_asind4_u10avx2(x)
+  #define CALC_SLEEF_V_acos(x)     Sleef_acosd4_u10avx2(x)
+  #define CALC_SLEEF_V_atan(x)     Sleef_atand4_u10avx2(x)
+  #define CALC_SLEEF_V_sinh(x)     Sleef_sinhd4_u10avx2(x)
+  #define CALC_SLEEF_V_cosh(x)     Sleef_coshd4_u10avx2(x)
+  #define CALC_SLEEF_V_tanh(x)     Sleef_tanhd4_u10avx2(x)
+  #define CALC_SLEEF_V_asinh(x)    Sleef_asinhd4_u10avx2(x)
+  #define CALC_SLEEF_V_acosh(x)    Sleef_acoshd4_u10avx2(x)
+  #define CALC_SLEEF_V_atanh(x)    Sleef_atanhd4_u10avx2(x)
+  #define CALC_SLEEF_V_erf(x)      Sleef_erfd4_u10avx2(x)
+  #define CALC_SLEEF_V_erfc(x)     Sleef_erfcd4_u15avx2(x)
+  #define CALC_SLEEF_V_tgamma(x)   Sleef_tgammad4_u10avx2(x)
+  #define CALC_SLEEF_V_lgamma(x)   Sleef_lgammad4_u10avx2(x)
 
-  #define CALC_SLEEF_V4B_pow(x, y)    Sleef_powd4_u10avx2((x), (y))
-  #define CALC_SLEEF_V4B_atan2(x, y)  Sleef_atan2d4_u10avx2((x), (y))
-  #define CALC_SLEEF_V4B_hypot(x, y)  Sleef_hypotd4_u35avx2((x), (y))
+  #define CALC_SLEEF_VB_pow(x, y)    Sleef_powd4_u10avx2((x), (y))
+  #define CALC_SLEEF_VB_atan2(x, y)  Sleef_atan2d4_u10avx2((x), (y))
+  #define CALC_SLEEF_VB_hypot(x, y)  Sleef_hypotd4_u35avx2((x), (y))
+#elif defined(CALC_USE_SLEEF_NEON) && defined(CALC_SIMD_NEON)
+  #define CALC_SLEEF_VECTOR 1
+  #define CALC_SLEEF_WIDTH 2
+  typedef float64x2_t calc_vec;
+  #define CALC_VEC_LOAD(p)      vld1q_f64(p)
+  #define CALC_VEC_STORE(p, v)  vst1q_f64((p), (v))
+
+  #define CALC_SLEEF_V_fabs(x)     vabsq_f64(x)
+  #define CALC_SLEEF_V_sqrt(x)     vsqrtq_f64(x)   /* 硬件 fsqrt，精度优于 Sleef u35 */
+  #define CALC_SLEEF_V_cbrt(x)     Sleef_cbrtd2_u10advsimd(x)
+  #define CALC_SLEEF_V_exp(x)      Sleef_expd2_u10advsimd(x)
+  #define CALC_SLEEF_V_exp2(x)     Sleef_exp2d2_u10advsimd(x)
+  #define CALC_SLEEF_V_expm1(x)    Sleef_expm1d2_u10advsimd(x)
+  #define CALC_SLEEF_V_log(x)      Sleef_logd2_u10advsimd(x)
+  #define CALC_SLEEF_V_log10(x)    Sleef_log10d2_u10advsimd(x)
+  #define CALC_SLEEF_V_log2(x)     Sleef_log2d2_u10advsimd(x)
+  #define CALC_SLEEF_V_log1p(x)    Sleef_log1pd2_u10advsimd(x)
+  #define CALC_SLEEF_V_sin(x)      Sleef_sind2_u10advsimd(x)
+  #define CALC_SLEEF_V_cos(x)      Sleef_cosd2_u10advsimd(x)
+  #define CALC_SLEEF_V_tan(x)      Sleef_tand2_u10advsimd(x)
+  #define CALC_SLEEF_V_asin(x)     Sleef_asind2_u10advsimd(x)
+  #define CALC_SLEEF_V_acos(x)     Sleef_acosd2_u10advsimd(x)
+  #define CALC_SLEEF_V_atan(x)     Sleef_atand2_u10advsimd(x)
+  #define CALC_SLEEF_V_sinh(x)     Sleef_sinhd2_u10advsimd(x)
+  #define CALC_SLEEF_V_cosh(x)     Sleef_coshd2_u10advsimd(x)
+  #define CALC_SLEEF_V_tanh(x)     Sleef_tanhd2_u10advsimd(x)
+  #define CALC_SLEEF_V_asinh(x)    Sleef_asinhd2_u10advsimd(x)
+  #define CALC_SLEEF_V_acosh(x)    Sleef_acoshd2_u10advsimd(x)
+  #define CALC_SLEEF_V_atanh(x)    Sleef_atanhd2_u10advsimd(x)
+  #define CALC_SLEEF_V_erf(x)      Sleef_erfd2_u10advsimd(x)
+  #define CALC_SLEEF_V_erfc(x)     Sleef_erfcd2_u15advsimd(x)
+  #define CALC_SLEEF_V_tgamma(x)   Sleef_tgammad2_u10advsimd(x)
+  #define CALC_SLEEF_V_lgamma(x)   Sleef_lgammad2_u10advsimd(x)
+
+  #define CALC_SLEEF_VB_pow(x, y)    Sleef_powd2_u10advsimd((x), (y))
+  #define CALC_SLEEF_VB_atan2(x, y)  Sleef_atan2d2_u10advsimd((x), (y))
+  #define CALC_SLEEF_VB_hypot(x, y)  Sleef_hypotd2_u35advsimd((x), (y))
 #else
   #define CALC_SLEEF_VECTOR 0
 #endif
@@ -252,17 +297,18 @@ static int calc_batch_add(lua_State *L) {
                 for (int j = i; j < n; j++) dc[j] = da[j] + db[j];
             }
         }
-    #elif CALC_SIMD_SSE2
+    #elif CALC_SIMD_NEON
         CALC_OMP_PARALLEL_FOR
         for (int i = 0; i < n; i += 2) {
             if (i + 1 < n) {
-                __m128d va = _mm_loadu_pd(da + i);
-                __m128d vb = _mm_loadu_pd(db + i);
-                _mm_storeu_pd(dc + i, _mm_add_pd(va, vb));
+                float64x2_t va = vld1q_f64(da + i);
+                float64x2_t vb = vld1q_f64(db + i);
+                vst1q_f64(dc + i, vaddq_f64(va, vb));
             } else {
                 for (int j = i; j < n; j++) dc[j] = da[j] + db[j];
             }
         }
+    #elif CALC_SIMD_SSE2
     #else
         CALC_OMP_PARALLEL_FOR
         for (int i = 0; i < n; i++) dc[i] = da[i] + db[i];
@@ -285,17 +331,18 @@ static int calc_batch_sub(lua_State *L) {
                 for (int j = i; j < n; j++) dc[j] = da[j] - db[j];
             }
         }
-    #elif CALC_SIMD_SSE2
+    #elif CALC_SIMD_NEON
         CALC_OMP_PARALLEL_FOR
         for (int i = 0; i < n; i += 2) {
             if (i + 1 < n) {
-                __m128d va = _mm_loadu_pd(da + i);
-                __m128d vb = _mm_loadu_pd(db + i);
-                _mm_storeu_pd(dc + i, _mm_sub_pd(va, vb));
+                float64x2_t va = vld1q_f64(da + i);
+                float64x2_t vb = vld1q_f64(db + i);
+                vst1q_f64(dc + i, vsubq_f64(va, vb));
             } else {
                 for (int j = i; j < n; j++) dc[j] = da[j] - db[j];
             }
         }
+    #elif CALC_SIMD_SSE2
     #else
         CALC_OMP_PARALLEL_FOR
         for (int i = 0; i < n; i++) dc[i] = da[i] - db[i];
@@ -318,17 +365,18 @@ static int calc_batch_mul(lua_State *L) {
                 for (int j = i; j < n; j++) dc[j] = da[j] * db[j];
             }
         }
-    #elif CALC_SIMD_SSE2
+    #elif CALC_SIMD_NEON
         CALC_OMP_PARALLEL_FOR
         for (int i = 0; i < n; i += 2) {
             if (i + 1 < n) {
-                __m128d va = _mm_loadu_pd(da + i);
-                __m128d vb = _mm_loadu_pd(db + i);
-                _mm_storeu_pd(dc + i, _mm_mul_pd(va, vb));
+                float64x2_t va = vld1q_f64(da + i);
+                float64x2_t vb = vld1q_f64(db + i);
+                vst1q_f64(dc + i, vmulq_f64(va, vb));
             } else {
                 for (int j = i; j < n; j++) dc[j] = da[j] * db[j];
             }
         }
+    #elif CALC_SIMD_SSE2
     #else
         CALC_OMP_PARALLEL_FOR
         for (int i = 0; i < n; i++) dc[i] = da[i] * db[i];
@@ -351,17 +399,18 @@ static int calc_batch_div(lua_State *L) {
                 for (int j = i; j < n; j++) dc[j] = da[j] / db[j];
             }
         }
-    #elif CALC_SIMD_SSE2
+    #elif CALC_SIMD_NEON
         CALC_OMP_PARALLEL_FOR
         for (int i = 0; i < n; i += 2) {
             if (i + 1 < n) {
-                __m128d va = _mm_loadu_pd(da + i);
-                __m128d vb = _mm_loadu_pd(db + i);
-                _mm_storeu_pd(dc + i, _mm_div_pd(va, vb));
+                float64x2_t va = vld1q_f64(da + i);
+                float64x2_t vb = vld1q_f64(db + i);
+                vst1q_f64(dc + i, vdivq_f64(va, vb));
             } else {
                 for (int j = i; j < n; j++) dc[j] = da[j] / db[j];
             }
         }
+    #elif CALC_SIMD_SSE2
     #else
         CALC_OMP_PARALLEL_FOR
         for (int i = 0; i < n; i++) dc[i] = da[i] / db[i];
@@ -408,7 +457,7 @@ static int calc_batch_##name(lua_State *L) { \
     return 1; \
 }
 
-/* ========== Sleef 向量批量函数（AVX2 4 宽，尾部标量回退） ========== */
+/* ========== Sleef 向量批量函数（AVX2 4 宽 / NEON 2 宽，尾部标量回退） ========== */
 #if CALC_SLEEF_VECTOR
 #define BATCH_UNARY_VEC(name, func) \
 static int calc_batch_##name(lua_State *L) { \
@@ -421,10 +470,10 @@ static int calc_batch_##name(lua_State *L) { \
     double* __restrict dc = c->data; \
     int n = a->len; \
     CALC_OMP_PARALLEL_FOR \
-    for (int i = 0; i < n; i += 4) { \
-        if (i + 3 < n) { \
-            __m256d v = _mm256_loadu_pd(da + i); \
-            _mm256_storeu_pd(dc + i, CALC_SLEEF_V4_##func(v)); \
+    for (int i = 0; i < n; i += CALC_SLEEF_WIDTH) { \
+        if (i + CALC_SLEEF_WIDTH - 1 < n) { \
+            calc_vec v = CALC_VEC_LOAD(da + i); \
+            CALC_VEC_STORE(dc + i, CALC_SLEEF_V_##func(v)); \
         } else { \
             for (int j = i; j < n; j++) dc[j] = MATH_FUNC_UNARY(func, da[j]); \
         } \
@@ -446,11 +495,11 @@ static int calc_batch_##name(lua_State *L) { \
     double* __restrict dc = c->data; \
     int n = a->len; \
     CALC_OMP_PARALLEL_FOR \
-    for (int i = 0; i < n; i += 4) { \
-        if (i + 3 < n) { \
-            __m256d x = _mm256_loadu_pd(da + i); \
-            __m256d y = _mm256_loadu_pd(db + i); \
-            _mm256_storeu_pd(dc + i, CALC_SLEEF_V4B_##func(x, y)); \
+    for (int i = 0; i < n; i += CALC_SLEEF_WIDTH) { \
+        if (i + CALC_SLEEF_WIDTH - 1 < n) { \
+            calc_vec x = CALC_VEC_LOAD(da + i); \
+            calc_vec y = CALC_VEC_LOAD(db + i); \
+            CALC_VEC_STORE(dc + i, CALC_SLEEF_VB_##func(x, y)); \
         } else { \
             for (int j = i; j < n; j++) dc[j] = MATH_FUNC_BINARY(func, da[j], db[j]); \
         } \
