@@ -371,7 +371,7 @@ local d = calc.batch_sin(a)     -- 逐元素求正弦
 | 一元其他 | batch_sqrt, batch_cbrt |
 | 二元 | batch_pow, batch_atan2, batch_hypot, batch_copysign, batch_fmod, batch_remainder, batch_nextafter, batch_fmax, batch_fmin, batch_fdim |
 
-批量运算在数组长度 ≥ 4096 时自动启用 OpenMP 多线程；四则运算走硬件 SIMD（x86 AVX2 4 宽 / ARM64 NEON 2 宽 / SSE2 回退），数学函数按平台做函数级选择：x86 全部使用 Sleef `d4_*avx2`（4 宽），ARM64 仅三角/双曲/对数等使用 Sleef `d2_*advsimd`，`sqrt`/`pow`/`exp` 系走 libm + OpenMP（实测 2 宽向量化不划算），`batch_abs` 直接使用硬件指令；ARM64 上 `sin`/`cos`/`tan` 默认单线程（实测 4 线程比单线程慢），可用 `CALC_OMP_SEL_sin/cos/tan` 宏切回并行；尾部元素与不支持的平台自动回退标量，结果一致。
+批量运算在数组长度 ≥ 4096 时自动启用 OpenMP 多线程；四则运算走硬件 SIMD（x86 AVX2 4 宽 / ARM64 NEON 2 宽 / SSE2 回退），数学函数按平台做函数级选择：x86 全部使用 Sleef `d4_*avx2`（4 宽），ARM64 仅反三角/双曲/对数等使用 Sleef `d2_*advsimd`，`sin`/`cos`/`tan`/`sqrt`/`pow`/`exp` 系走 libm + OpenMP（实测 2 宽向量化不划算），`batch_abs` 直接使用硬件指令；尾部元素与不支持的平台自动回退标量，结果一致。
 
 基准脚本见 `examples/bench_calc.lua`（预热 3 次 + 7 次取 best，可用 `CALC_BENCH_N` / `CALC_BENCH_WARMUP` / `CALC_BENCH_REPS` 环境变量调）。
 

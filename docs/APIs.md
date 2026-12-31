@@ -26,7 +26,7 @@
 `calc` 是一个完整的 C99 `<math.h>` 包装库，支持标量运算和批量数组运算。批量运算叠加三层加速：
 
 - **硬件 SIMD 四则运算**：x86_64 AVX2（4 宽 double）、ARM64 NEON（2 宽 double）、SSE2 回退
-- **函数级 Sleef 选择**：x86_64 使用 `Sleef_*d4_*avx2`（4 宽）覆盖全部批量数学函数；ARM64 的 `d2_*advsimd` 只用于实测有收益的函数，`sqrt`/`pow`/`exp` 系改走 libm + OpenMP。`batch_abs` 直接使用硬件指令
+- **函数级 Sleef 选择**：x86_64 使用 `Sleef_*d4_*avx2`（4 宽）覆盖全部批量数学函数；ARM64 的 `d2_*advsimd` 只用于实测有收益的函数，`sqrt`/`pow`/`exp` 系以及 `sin`/`cos`/`tan` 改走 libm + OpenMP。`batch_abs` 直接使用硬件指令
 - **OpenMP**：元素数 ≥ 4096 时自动多线程（`OMP_NUM_THREADS` 可调）
 
 | 平台 | 四则运算 | 批量数学函数 |
@@ -38,19 +38,20 @@
 
 ARM64 函数级选择依据（Termux/AArch64，N=1,000,000，`OMP_NUM_THREADS=4`，预热后 7 次 best）：
 
-| 函数 | 路径 | 实测（秒） |
+| 函数 | 路径 | 实测（毫秒） |
 |---|---|---|
-| `sin`/`cos`/`tan`/`asin`/`acos`/`atan` | Sleef d2（`sin`/`cos`/`tan` 单线程） | `sin` 0.0137（Sleef 单线程） vs 0.0185（libm+OMP） |
-| `sinh`/`cosh`/`tanh`/反双曲 | Sleef d2 | 与三角函数同为多项式结构 |
+| `sin`/`cos`/`tan` | libm + OMP | `sin` 18.5 vs Sleef d2 单线程 42.0（约 2.3×） |
+| `asin`/`acos`/`atan` | Sleef d2 | 未观测到负优化 |
+| `sinh`/`cosh`/`tanh`/反双曲 | Sleef d2 | 与反三角同为多项式结构 |
 | `log`/`log10`/`log2`/`log1p` | Sleef d2 | 未单独实测，保留向量内核 |
-| `sqrt` | libm + OMP（`fsqrt`） | 0.0035 vs Sleef d2 0.0071 |
-| `pow` | libm + OMP | 0.0174 vs Sleef d2 0.0424（d2 分支多） |
-| `exp`/`exp2`/`expm1` | libm + OMP | 0.0109 vs Sleef d2 + OMP 0.0168 |
+| `sqrt` | libm + OMP（`fsqrt`） | 3.5 vs Sleef d2 7.1 |
+| `pow` | libm + OMP | 17.4 vs Sleef d2 42.4（d2 分支多） |
+| `exp`/`exp2`/`expm1` | libm + OMP | 10.9 vs Sleef d2 + OMP 16.8 |
 | `cbrt`/`erf`/`erfc`/`tgamma`/`lgamma`/`atan2`/`hypot` | Sleef d2 | 未观测到负优化 |
 
-> ARM64 的 Sleef 向量宽度为 2（d2），`sqrt` 有硬件指令、`pow` 分支多，二者向量化不划算；x86 的 AVX2 为 4 宽，未观测到同类负优化，因此保持全部 Sleef 内核。基准脚本见 `examples/bench_calc.lua`（预热 3 次 + 7 次取 best）。
+> ARM64 的 Sleef 向量宽度只有 2（d2），`sqrt` 有硬件指令、`pow` 分支多、`sin`/`cos`/`tan` 的 d2 内核吞吐也不如 libm + 多线程，因此这些函数回退 libm + OMP；x86 的 AVX2 为 4 宽，未观测到同类负优化，保持全部 Sleef 内核。基准脚本见 `examples/bench_calc.lua`（预热 3 次 + 7 次取 best）。
 
-ARM64 上 `sin`/`cos`/`tan` 默认**单线程**：Sleef d2 内核本身很快，实测 4 线程（0.0216s）反而慢于单线程（0.0137s），因此这三个函数绕过 OpenMP，其余函数仍按元素数并行。若目标设备上并行有收益，可把 `CALC_OMP_SEL_sin/cos/tan` 改回 `1` 后重新编译。
+> **测量说明**：Android 的 `energy_step` 调度器会把进程放到 442–2002MHz 不同频率的核上，**无 OMP 构建**（`sleef_only` / `none`）的绝对值可能相差数倍，不可用于横向比较；可信对比应在 **OMP 构建之间**（`sleef_omp` vs `omp_only`）做。上表 sin 的 18.5ms / 42ms 即来自这两组稳定测量。
 
 未启用 Sleef（未找到 `sleef.h` + `libsleef`）或未启用 OpenMP 时自动回退标量/单线程，结果一致；两者都可在配置时显式关闭：`-DLUAJAVA_ENABLE_SLEEF=OFF`、`-DLUAJAVA_ENABLE_OPENMP=OFF`。
 

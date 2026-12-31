@@ -146,7 +146,7 @@
 
 /* ========== 函数级选择开关 ==========
  * CALC_SEL_xxx：1 = Sleef 向量，0 = libm + OMP。
- * CALC_OMP_SEL_xxx：1 = 启用 OMP，0 = 强制单线程（仅三角函数有独立开关）。
+ * CALC_OMP_SEL_xxx：1 = 启用 OMP，0 = 强制单线程（默认全为 1）。
  * 未启用 Sleef 向量时全部 CALC_SEL_xxx 为 0，统一走 libm + OMP。 */
 #define CALC_OMP_SEL_sin 1
 #define CALC_OMP_SEL_cos 1
@@ -194,13 +194,16 @@
     #define CALC_SEL_exp2 0
     #undef CALC_SEL_expm1
     #define CALC_SEL_expm1 0
-    /* 三角函数：Sleef d2 已足够快，4 线程反而更慢 */
-    #undef CALC_OMP_SEL_sin
-    #define CALC_OMP_SEL_sin 0
-    #undef CALC_OMP_SEL_cos
-    #define CALC_OMP_SEL_cos 0
-    #undef CALC_OMP_SEL_tan
-    #define CALC_OMP_SEL_tan 0
+    /* 三角函数：Sleef d2 单线程实测 42ms，libm+OMP 4 线程 18.5ms（Termux, N=1e6），
+     * 与 sqrt/pow/exp 一致改走 libm + OMP。
+     * 注：该结论来自 OMP 构建之间的稳定对比；无 OMP 构建在 energy_step 调度下
+     * 会因核频（442–2002MHz）漂移，绝对值不可信。 */
+    #undef CALC_SEL_sin
+    #define CALC_SEL_sin 0
+    #undef CALC_SEL_cos
+    #define CALC_SEL_cos 0
+    #undef CALC_SEL_tan
+    #define CALC_SEL_tan 0
   #endif
 #else
   #define CALC_SEL_abs    0
