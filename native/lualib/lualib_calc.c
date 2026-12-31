@@ -679,12 +679,19 @@ static int calc_random(lua_State *L) {
         lua_Integer max = luaL_checkinteger(L, 1);
         if (max < 1) return luaL_error(L, "max must be >= 1");
         lua_pushinteger(L, (lua_Integer)(xoshiro_next() % (uint64_t)max + 1));
-    } else {
+    } else if (n == 2) {
         lua_Integer min = luaL_checkinteger(L, 1);
         lua_Integer max = luaL_checkinteger(L, 2);
         if (min > max) return luaL_error(L, "min must be <= max");
-        uint64_t range = (uint64_t)(max - min + 1);
-        lua_pushinteger(L, (lua_Integer)(xoshiro_next() % range + min));
+        /* span = max - min in unsigned arithmetic so it cannot overflow */
+        uint64_t span = (uint64_t)max - (uint64_t)min;
+        /* span + 1 would wrap to 0, i.e. a range of 2^64 values */
+        if (span == (uint64_t)-1)
+            return luaL_error(L, "interval is too big");
+        uint64_t range = span + 1;  /* >= 1 */
+        lua_pushinteger(L, (lua_Integer)(xoshiro_next() % range + (uint64_t)min));
+    } else {
+        return luaL_error(L, "wrong number of arguments");
     }
     return 1;
 }

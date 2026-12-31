@@ -4,6 +4,14 @@ All notable changes to LuaJavaNE will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **`LuaRuntime.close()` followed by any API call segfaulted**: `close()` zeroed `statePtr` and the JNI entries dereferenced it without a check. `LuaRuntime` now guards every access with `okState()` (throws `LuaRuntimeError: LuaRuntime has been closed`) and the JNI entries (`doString`/`setGlobal`/`getGlobalObject`/`compile`/`doFile`/`callFunctionMultipleNative`/`registerCallback`) report the same error on `Lptr == 0`.
+- **`java.complete(id, value)` lost the value type**: numbers came back as strings and booleans as `nil` because the result was always written with an `'S:'` prefix. `java_complete` now writes `I:`/`N:`/`B:`/`S:`/`O:` by `lua_type`, matching the `checkPromise` parser and `AsyncRunner.serializeScalar` (`Object` values register in the object pool and come back as `O:<id>`).
+- **`java.await` coroutine never reported `dead`**: after `lua_resume` the return values stayed on the coroutine stack, so `auxstatus()` saw a non-empty stack and `coroutine.status()` stayed `suspended` — the documented `while coroutine.status(co) ~= "dead"` loop span forever. The `complete` resume path now pops the `nres` values.
+- **Promise registry lookup was O(N)**: `promise_find`/`promise_remove` scanned a single linked list, so once many unconsumed promises puled up, every `checkPromise`/`complete`/`await` went linear (200 lookups of a missing id took 190 ms with 200k promises). An id-indexed hash bucket (`promose_hash` + `hnext`, 1024 buckets, grows at 0.75 load) now gives O(1) lookup/removal; the list stays for clean-up traversal.
+- **CLI exit code stayed 0 on script errors**: `luaj -e "error('x')"` and a missing script file now exit with 1 (like a missing `--lib` path).
+- **`calc.random(min, max)`**: extra arguments were silently treated as 2-argument form, and `(uint64_t)(max - min + 1)` overfowed for extreme intervals; the code now rejects wrong argument counts and computes the span overflow-safe.
+
 ### Added
 - **CLI `--lib`**: `luaj --lib "a.jar,classes-dir"` registers JARs/directories with the shared `JarLoader` before the Lua runtime is created, so scripts can `java.import` those classes immediately. Comma-separated; a missing/invalid path aborts with exit code 1. Native libraries are not extracted by `--lib` (use `java.load(path, {natives=true})` for that).
 - **Java-side API conveniences**: `LuaRuntime.eval(code, args...)` executes a chunk and returns all values, `getFunction(name)` returns a global function (or `null`), and `newTable()` creates an empty live `LuaTable`. `LuaTable` / `LuaFunctionObj` now implement `AutoCloseable` (`close()` == `destroy()`), and passing a `LuaTable` back through `setGlobal` or call arguments restores the original Lua table instead of wrapping it as a Java userdata proxy.
