@@ -291,6 +291,8 @@ Java 里 `return this` 的方法（`StringBuilder#append`、`Buffer#flip` 等）
 - 命中 `1` 时仍要做 `IsSameObject`：方法可能这次返回的是别的对象。校验失败就落回常规转换链，并把标志降级为 `-1`。
 - `-1` 不省任何工作，只是让后续调用不再重复做“是否复用”的推断。
 - 快速路径（`invoke_with_mid`，返回 `Object` 签名）与反射兜底（`invoke_reflective_core`，返回具体类型如 `StringBuilder`）各自在自己的缓存条目上记这个标志，互不影响。
+- **两个条目互相镜像**：快路径负条目（`mid == NULL`，表示只能走反射）上记的是反射结果的镜像。命中负条目时 `method_lookup_call` 把它作为 `retThisHint` 传给 `invoke_reflective`，反射条目存在时仍以反射条目为准；反射调用结束后再把结果镜像回负条目。这样即使反射条目拿不到（例如 `rkey` 因长度超限没建），负条目上的结论依然能让复用生效。
+- **回写时机**：反射侧的 `meta_set_ret_this` 必须放在 `meta_put_reflect` **之后**——首次调用时条目是在函数末尾才建立的，写在结果压栈处会静默丢失，标志要晚一轮才生效（这一条曾经踩过）。
 
 复查要点：
 - **必须放在转换链末端**：`String`/数字/布尔/`Character`/`Map`/`List`/数组要按原规则转成 Lua 原生值（`String#intern()` 返回自身时仍得是 Lua 字符串），所以复用判定只能在“确认要包成普通对象 userdata”的那一步做。
