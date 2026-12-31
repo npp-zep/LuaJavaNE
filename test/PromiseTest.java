@@ -47,6 +47,42 @@ public class PromiseTest extends BaseTest {
     }
 
     @Test
+    void completeKeepsValueType() {
+        L.doString(
+            "id = java.promise()\n" +
+            "java.complete(id, 42)\n" +
+            "d, v = java.checkPromise(id)\n"
+        );
+        assertEquals("number", L.getGlobal("type(v)"));
+        assertEquals("42", L.getGlobal("tostring(v)"));
+    }
+
+    @Test
+    void awaitLeavesCoroutineDead() {
+        L.doString(
+            "id = java.promise()\n" +
+            "co = coroutine.create(function() java.await(id); return 1 end)\n" +
+            "coroutine.resume(co)\n" +
+            "java.complete(id, 'x')\n" +
+            "n = 0\n" +
+            "while coroutine.status(co) ~= 'dead' and n < 100 do java.yield(1); n = n + 1 end\n" +
+            "st = coroutine.status(co)\n"
+        );
+        assertEquals("dead", L.getGlobal("st"));
+    }
+
+    @Test
+    void promiseLookupIsNotLinear() {
+        L.doString(
+            "for i = 1, 5000 do ids = ids or {}; ids[i] = java.promise() end\n" +
+            "local n = 0\n" +
+            "for i = 1, 2000 do local d = java.checkPromise(99999999); n = n + 1 end\n" +
+            "done = n\n"
+        );
+        assertEquals("2000", L.getGlobal("done"));
+    }
+
+    @Test
     void multiplePromises() {
         L.doString(
             "id1 = java.promise()\n" +

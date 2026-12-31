@@ -129,7 +129,12 @@ JNIEXPORT void JNICALL Java_com_luajava_LuaAgent_complete
             int n = java_push_parsed_result(co, s);
             int nres = 0;
             int rc = lua_resume(co, owner, n, &nres);
-            if (rc != LUA_OK && rc != LUA_YIELD) {
+            if (rc == LUA_OK && nres > 0) {
+                // await 的返回值在 resume 后留在协程栈上（await 结果 + 后续 body
+                // 跑完的返回值）。取走它们，否则栈非空会让 coroutine.status()
+                // 永远报告 suspended，文档里的 while status() ~= "dead" 会死循环。
+                lua_pop(co, nres);
+            } else if (rc != LUA_OK && rc != LUA_YIELD) {
                 const char* msg = lua_tostring(co, -1);
                 fprintf(stderr, "java.await resume error: %s\n", msg ? msg : "unknown");
                 lua_pop(co, 1);
@@ -148,20 +153,17 @@ JNIEXPORT void JNICALL Java_com_luajava_LuaAgent_complete
 void java_promise_cleanup_state(lua_State* L) {
     if (!L) return;
     pthread_mutex_lock(&promise_mutex);
-    PromiseEntry** pp = &promise_registry;
-    while (*pp) {
-        PromiseEntry* e = *pp;
+    PromiseEntry* e = promise_registry;
+    while (e) {
+        PromiseEntry* next = e->next;
         if (e->owner == L) {
             if (e->callbackRef != LUA_NOREF) {
                 luaL_unref(L, LUA_REGISTRYINDEX, e->callbackRef);
                 e->callbackRef = LUA_NOREF;
             }
-            *pp = e->next;
-            if (e->result) free(e->result);
-            free(e);
-        } else {
-            pp = &e->next;
+            promise_remove(e);   // 同时从链表与哈希桶摘除
         }
+        e = next;
     }
     pthread_mutex_unlock(&promise_mutex);
 }

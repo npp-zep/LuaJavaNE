@@ -2263,31 +2263,71 @@ static void create_metatables(lua_State* L) {
 
 
 int promise_next_id = 1;
-PromiseEntry* promise_registry = NULL;
+PromiseEntry* promise_registry = NULL;   // 链表（清理遍历用）
+
+// O(1) 查找的哈希桶：桶下标 = id % promose_bucket_count，桶内按 hnext 链接。
+// 旧实现是链表线性扫（promise_find × 每次 checkPromise/complete/await），
+// 未消费 Promise 一多就变成 O(N²)。
+#define PROMISE_INITIAL_BUCKETS 1024
+static PromiseEntry** promose_hash = NULL;
+static int promose_bucket_count = PROMISE_INITIAL_BUCKETS;
+static int promose_count = 0;
+
+static void promose_hash_grow(void) {
+    if (promose_count <= promose_bucket_count * 0.75) return;
+    int old_count = promose_bucket_count;
+    PromiseEntry** old = promose_hash;
+    promose_bucket_count *= 2;
+    promose_hash = (PromiseEntry**)calloc(promose_bucket_count, sizeof(PromiseEntry*));
+    for (int i = 0; i < old_count; i++) {
+        PromiseEntry* e = old[i];
+        while (e) {
+            PromiseEntry* next = e->hnext;
+            unsigned int h = (unsigned int)e->id % (unsigned int)promose_bucket_count;
+            e->hnext = promose_hash[h];
+            promose_hash[h] = e;
+            e = next;
+        }
+    }
+    if (old) free(old);
+}
 
 // 查找条目（调用方须持有 promise_mutex）
 PromiseEntry* promise_find(int id) {
-    PromiseEntry* e = promise_registry;
-    while (e) { if (e->id == id) return e; e = e->next; }
+    if (id <= 0) return NULL;
+    if (!promose_hash) return NULL;
+    unsigned int h = (unsigned int)id % (unsigned int)promose_bucket_count;
+    PromiseEntry* e = promose_hash[h];
+    while (e) { if (e->id == id) return e; e = e->hnext; }
     return NULL;
 }
 
-// 从链表摘除并释放条目（调用方须持有 promise_mutex）
+// 从链表与哈希桶摘除并释放条目（调用方须持有 promise_mutex）
 void promise_remove(PromiseEntry* target) {
+    if (!target) return;
     PromiseEntry** pp = &promise_registry;
     while (*pp) {
-        if (*pp == target) {
-            *pp = target->next;
-            if (target->result) free(target->result);
-            free(target);
-            return;
-        }
+        if (*pp == target) { *pp = target->next; break; }
         pp = &(*pp)->next;
     }
+    if (promose_hash) {
+        unsigned int h = (unsigned int)target->id % (unsigned int)promose_bucket_count;
+        PromiseEntry** hp = &promose_hash[h];
+        while (*hp) {
+            if (*hp == target) { *hp = target->hnext; break; }
+            hp = &(*hp)->hnext;
+        }
+    }
+    if (target->result) free(target->result);
+    free(target);
+    if (promose_count > 0) promose_count--;
 }
 
 static int java_promise(lua_State* L) {
     pthread_mutex_lock(&promise_mutex);
+    if (!promose_hash) {
+        promose_hash = (PromiseEntry**)calloc(promose_bucket_count, sizeof(PromiseEntry*));
+    }
     PromiseEntry* entry = (PromiseEntry*)malloc(sizeof(PromiseEntry));
     entry->id = promise_next_id++;
     entry->co = NULL;
@@ -2298,6 +2338,11 @@ static int java_promise(lua_State* L) {
     entry->result = NULL;
     entry->next = promise_registry;
     promise_registry = entry;
+    unsigned int h = (unsigned int)entry->id % (unsigned int)promose_bucket_count;
+    entry->hnext = promose_hash[h];
+    promose_hash[h] = entry;
+    promose_count++;
+    promose_hash_grow();
     pthread_mutex_unlock(&promise_mutex);
     lua_pushinteger(L, entry->id);
     return 1;
@@ -2399,17 +2444,68 @@ static int java_complete(lua_State* L) {
     }
 
     lua_State* co = entry->co;
-    // 写结果（'S:' 前缀 + arg2 字符串，兼容 checkPromise 读取）
+    // 写结果：保留 Lua 值类型前缀（I:/N:/B:/S:/O:），与 checkPromise 的
+    // 解析器（java_push_parsed_result）语义一致。旧实现统一写 'S:' 会把
+    // 数字/布尔变成字符串（布尔还会被解析器当 nil）。
     if (nargs > 0) {
-        size_t len;
-        const char* s = lua_tolstring(L, 2, &len);
-        if (s) {
+        char* res = NULL;
+        int t = lua_type(L, 2);
+        if (t == LUA_TNUMBER) {
+            char buf[64];
+            if (lua_isinteger(L, 2)) {
+                int n = snprintf(buf, sizeof(buf), "%lld", (long long)lua_tointeger(L, 2));
+                res = malloc(n + 3);
+                res[0] = 'I'; res[1] = ':';
+                memcpy(res + 2, buf, n);
+                res[n + 2] = '\0';
+            } else {
+                int n = snprintf(buf, sizeof(buf), "%.17g", (double)lua_tonumber(L, 2));
+                res = malloc(n + 3);
+                res[0] = 'N'; res[1] = ':';
+                memcpy(res + 2, buf, n);
+                res[n + 2] = '\0';
+            }
+        } else if (t == LUA_TBOOLEAN) {
+            const char* b = lua_toboolean(L, 2) ? "true" : "false";
+            size_t len = strlen(b);
+            res = malloc(len + 3);
+            res[0] = 'B'; res[1] = ':';
+            memcpy(res + 2, b, len);
+            res[len + 2] = '\0';
+        } else if (t == LUA_TUSERDATA) {
+            // Java 对象（类/对象/数组/表）注册到对象池，结果形如 O:<id>
+            JNIEnv* env = getEnv();
+            if (env) {
+                jclass agentCls = (*env)->FindClass(env, "com/luajava/LuaAgent");
+                jobject obj = java_ud_to_object(L, 2);
+                jmethodID regMid = (*env)->GetStaticMethodID(env, agentCls,
+                        "registerObjectStrong", "(Ljava/lang/Object;)I");
+                if (obj && regMid) {
+                    jint oid = (*env)->CallStaticIntMethod(env, agentCls, regMid, obj);
+                    char buf[32];
+                    int n = snprintf(buf, sizeof(buf), "%d", (int)oid);
+                    res = malloc(n + 3);
+                    res[0] = 'O'; res[1] = ':';
+                    memcpy(res + 2, buf, n);
+                    res[n + 2] = '\0';
+                }
+                if (obj) (*env)->DeleteLocalRef(env, obj);
+                if (agentCls) (*env)->DeleteLocalRef(env, agentCls);
+            }
+        }
+        if (!res) {
+            size_t len;
+            const char* s = lua_tolstring(L, 2, &len);
+            if (s) {
+                res = malloc(len + 3);
+                res[0] = 'S'; res[1] = ':';
+                memcpy(res + 2, s, len);
+                res[len + 2] = '\0';
+            }
+        }
+        if (res) {
             if (entry->result) free(entry->result);
-            entry->result = malloc(len + 3);
-            entry->result[0] = 'S';
-            entry->result[1] = ':';
-            memcpy(entry->result + 2, s, len);
-            entry->result[len + 2] = '\0';
+            entry->result = res;
         }
     }
     entry->done = 1;

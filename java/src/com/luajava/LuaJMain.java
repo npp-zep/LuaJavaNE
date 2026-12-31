@@ -33,10 +33,14 @@ public class LuaJMain {
         String[] rest = java.util.Arrays.copyOfRange(args, i, args.length);
         if (rest.length == 0) { try { repl(); } catch (IOException e) { System.err.println(e.getMessage()); } return; }
         String arg = rest[0];
-        if (arg.equals("-e") && rest.length >= 2) { execString(rest[1]); }
+        if (arg.equals("-e") && rest.length >= 2) {
+            if (!execString(rest[1])) System.exit(1);
+        }
         else if (arg.equals("-v") || arg.equals("--version")) { version(); }
         else if (arg.equals("-h") || arg.equals("--help")) { help(); }
-        else { execFile(rest[0], java.util.Arrays.copyOfRange(rest, 1, rest.length)); }
+        else {
+            if (!execFile(rest[0], java.util.Arrays.copyOfRange(rest, 1, rest.length))) System.exit(1);
+        }
     }
 
     static void addLibs(java.util.List<String> libs, String list) {
@@ -157,21 +161,31 @@ public class LuaJMain {
         System.out.println("GitHub: " + URL);
     }
 
-    static void execString(String code) {
+    /**
+     * 执行 -e 代码；脚本执行期错误返回 false（调用方据此设置退出码）。
+     */
+    static boolean execString(String code) {
         LuaRuntime rt = new LuaRuntime();
         rt.doString("java = require 'java'");
-        try { rt.doString(code); } catch (Exception e) { System.err.println(e.getMessage()); }
+        boolean ok = true;
+        try { rt.doString(code); } catch (Exception e) { System.err.println(e.getMessage()); ok = false; }
         rt.close();
+        return ok;
     }
 
-    static void execFile(String path, String[] args) {
+    /**
+     * 执行脚本文件；文件打不开或执行期错误返回 false。
+     */
+    static boolean execFile(String path, String[] args) {
         LuaRuntime rt = new LuaRuntime();
         rt.doString("java = require 'java'");
         rt.doString("arg = {}");
         rt.setGlobal("arg0", path);
         for (int i = 0; i < args.length; i++) rt.setGlobal("arg" + (i + 1), args[i]);
-        try { rt.doFile(path); } catch (Exception e) { System.err.println(e.getMessage()); }
+        boolean ok = true;
+        try { rt.doFile(path); } catch (Exception e) { System.err.println(e.getMessage()); ok = false; }
         rt.close();
+        return ok;
     }
 
     static void repl() throws IOException {

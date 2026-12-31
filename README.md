@@ -217,9 +217,13 @@ java.runAsync(id, "java.lang.Thread", "sleep", 10000, {timeout=5000})
 
 ### 多返回值
 
+默认 `java.promise()` 下 `Object[]` 结果仍按 `O:id` 单个对象返回。要在 `checkPromise`
+/ `onComplete` 一次拿到多个值，创建 Promise 时传 `true`（元素以长度前缀编码，
+字符串可含 `:` / `|`；非基本类型元素仍为 `O:id`，可用 `java.getObject` 取回）：
+
 ~~~lua
 local s = String:new("a,b,c")
-local id = java.promise()
+local id = java.promise(true)
 java.runAsyncObj(id, s, "split", ",")
 repeat local done, a, b, c = java.checkPromise(id) until done
 print(a, b, c)  -- a   b   c

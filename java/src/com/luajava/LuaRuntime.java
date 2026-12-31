@@ -3,6 +3,7 @@ package com.luajava;
 import java.io.File;
 import java.lang.ref.Cleaner;
 import java.lang.reflect.Method;
+import com.luajava.exception.LuaRuntimeError;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -94,13 +95,24 @@ public class LuaRuntime implements AutoCloseable {
         cleanable = CLEANER.register(this, () -> _close(createdState));
     }
 
+    /**
+     * 确认状态仍有效；若已 close 则抛出 {@link LuaRuntimeError}。
+     * 关闭后 native 侧没有状态可解引用，若无此守卫会直接段错误。
+     */
+    private long okState() {
+        if (statePtr == 0) {
+            throw new LuaRuntimeError("LuaRuntime has been closed");
+        }
+        return statePtr;
+    }
+
     public void doString(String script) {
-        _doString(statePtr, script);
+        _doString(okState(), script);
     }
 
     /**
      * 关闭 Lua 状态，释放本机资源。
-     * 多次调用无害。
+     * 多次调用无害。关闭后任何访问都会抛出 {@link LuaRuntimeError}。
      */
     @Override
     public void close() {
@@ -111,23 +123,23 @@ public class LuaRuntime implements AutoCloseable {
     }
 
     public void setGlobal(String name, Object value) {
-        _setGlobal(statePtr, name, value);
+        _setGlobal(okState(), name, value);
     }
 
     public String getGlobal(String name) {
-        Object v = _getGlobalObject(statePtr, name);
+        Object v = _getGlobalObject(okState(), name);
         return v == null ? null : String.valueOf(v);
     }
 
     public Object getGlobalObject(String name) {
-        return _getGlobalObject(statePtr, name);
+        return _getGlobalObject(okState(), name);
     }
 
     /**
      * 读取全局函数；不存在或不是函数时返回 null。
      */
     public LuaFunctionObj getFunction(String name) {
-        Object v = _getGlobalObject(statePtr, name);
+        Object v = _getGlobalObject(okState(), name);
         return v instanceof LuaFunctionObj ? (LuaFunctionObj) v : null;
     }
 
@@ -171,15 +183,20 @@ public class LuaRuntime implements AutoCloseable {
         return (r != null && r.length > 0) ? r[0] : null;
     }
 
-    public native Object[] callFunctionMultiple(String name, Object... args);
+    public Object[] callFunctionMultiple(String name, Object... args) {
+        return callFunctionMultipleNative(okState(), name, args);
+    }
+
+    private native Object[] callFunctionMultipleNative(long L, String name, Object... args);
 
     public LuaFunctionObj compile(String code) {
-        int ref = _compile(statePtr, code);
-        return ref < 0 ? null : new LuaFunctionObj(statePtr, ref);
+        long L = okState();
+        int ref = _compile(L, code);
+        return ref < 0 ? null : new LuaFunctionObj(L, ref);
     }
 
     public void doFile(String path) {
-        _doFile(statePtr, path);
+        _doFile(okState(), path);
     }
 
     /**
@@ -194,7 +211,7 @@ public class LuaRuntime implements AutoCloseable {
             LuaFunction ann = m.getAnnotation(LuaFunction.class);
             if (ann != null) {
                 String name = ann.value().isEmpty() ? m.getName() : ann.value();
-                _registerCallback(statePtr, prefix + name, new LuaJavaCallback(module, m));
+                _registerCallback(okState(), prefix + name, new LuaJavaCallback(module, m));
             }
         }
     }

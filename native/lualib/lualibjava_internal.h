@@ -15,7 +15,8 @@ typedef struct PromiseEntry {
     int done;
     int expandArrays;       // java.promise(true)：Object[] 结果展开为多值
     char* result;
-    struct PromiseEntry* next;
+    struct PromiseEntry* next;   // 注册表链表（清理遍历用）
+    struct PromiseEntry* hnext;  // 哈希桶链（O(1) 查找用）
 } PromiseEntry;
 
 extern PromiseEntry* promise_registry;

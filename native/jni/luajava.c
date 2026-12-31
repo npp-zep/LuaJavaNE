@@ -481,6 +481,11 @@ JNIEXPORT jlong JNICALL Java_com_luajava_LuaRuntime__1newState(JNIEnv* env, jcla
 JNIEXPORT void JNICALL Java_com_luajava_LuaRuntime__1doString(JNIEnv* env, jobject obj,
                                                               jlong Lptr, jstring script) {
     LUA_LOCK();
+    if (Lptr == 0) {
+        LUA_UNLOCK();
+        throwJavaException(env, "com/luajava/exception/LuaRuntimeError", "LuaRuntime has been closed");
+        return;
+    }
     lua_State* L = (lua_State*)(uintptr_t)Lptr;
     size_t codeLen = 0;
     char* code = java_string_to_utf8(env, script, &codeLen);
@@ -525,6 +530,11 @@ JNIEXPORT void JNICALL Java_com_luajava_LuaRuntime__1setGlobal(JNIEnv* env, jobj
                                                                 jlong Lptr, jstring name,
                                                                 jobject value) {
     LUA_LOCK();
+    if (Lptr == 0) {
+        LUA_UNLOCK();
+        throwJavaException(env, "com/luajava/exception/LuaRuntimeError", "LuaRuntime has been closed");
+        return;
+    }
     lua_State* L = (lua_State*)(uintptr_t)Lptr;
     const char* k = (*env)->GetStringUTFChars(env, name, NULL);
     push_java_arg(L, env, value);
@@ -537,6 +547,11 @@ JNIEXPORT void JNICALL Java_com_luajava_LuaRuntime__1setGlobal(JNIEnv* env, jobj
 JNIEXPORT jobject JNICALL Java_com_luajava_LuaRuntime__1getGlobalObject(JNIEnv* env, jobject obj,
                                                                          jlong Lptr, jstring name) {
     LUA_LOCK();
+    if (Lptr == 0) {
+        LUA_UNLOCK();
+        throwJavaException(env, "com/luajava/exception/LuaRuntimeError", "LuaRuntime has been closed");
+        return NULL;
+    }
     lua_State* L = (lua_State*)(uintptr_t)Lptr;
     const char* k = (*env)->GetStringUTFChars(env, name, NULL);
     lua_getglobal(L, k);
@@ -551,6 +566,11 @@ JNIEXPORT jobject JNICALL Java_com_luajava_LuaRuntime__1getGlobalObject(JNIEnv* 
 JNIEXPORT jint JNICALL Java_com_luajava_LuaRuntime__1compile(JNIEnv* env, jobject obj,
                                                               jlong Lptr, jstring code) {
     LUA_LOCK();
+    if (Lptr == 0) {
+        LUA_UNLOCK();
+        throwJavaException(env, "com/luajava/exception/LuaRuntimeError", "LuaRuntime has been closed");
+        return -1;
+    }
     lua_State* L = (lua_State*)(uintptr_t)Lptr;
     size_t codeLen = 0;
     char* ccode = java_string_to_utf8(env, code, &codeLen);
@@ -579,6 +599,11 @@ JNIEXPORT jint JNICALL Java_com_luajava_LuaRuntime__1compile(JNIEnv* env, jobjec
 JNIEXPORT void JNICALL Java_com_luajava_LuaRuntime__1doFile(JNIEnv* env, jobject obj,
                                                              jlong Lptr, jstring path) {
     LUA_LOCK();
+    if (Lptr == 0) {
+        LUA_UNLOCK();
+        throwJavaException(env, "com/luajava/exception/LuaRuntimeError", "LuaRuntime has been closed");
+        return;
+    }
     lua_State* L = (lua_State*)(uintptr_t)Lptr;
     const char* cpath = (*env)->GetStringUTFChars(env, path, NULL);
     int err = luaL_loadfile(L, cpath);
@@ -598,13 +623,14 @@ JNIEXPORT void JNICALL Java_com_luajava_LuaRuntime__1doFile(JNIEnv* env, jobject
 }
 
 // ========== LuaRuntime.callFunctionMultiple ==========
-JNIEXPORT jobjectArray JNICALL Java_com_luajava_LuaRuntime_callFunctionMultiple
-  (JNIEnv* env, jobject obj, jstring funcName, jobjectArray args) {
+JNIEXPORT jobjectArray JNICALL Java_com_luajava_LuaRuntime_callFunctionMultipleNative
+  (JNIEnv* env, jobject obj, jlong Lptr, jstring funcName, jobjectArray args) {
     LUA_LOCK();
-    jclass cls = (*env)->GetObjectClass(env, obj);
-    jfieldID f = (*env)->GetFieldID(env, cls, "statePtr", "J");
-    jlong Lptr = (*env)->GetLongField(env, obj, f);
-    (*env)->DeleteLocalRef(env, cls);
+    if (Lptr == 0) {
+        LUA_UNLOCK();
+        throwJavaException(env, "com/luajava/exception/LuaRuntimeError", "LuaRuntime has been closed");
+        return NULL;
+    }
 
     lua_State* L = (lua_State*)(uintptr_t)Lptr;
     const char* name = (*env)->GetStringUTFChars(env, funcName, NULL);
@@ -1017,6 +1043,11 @@ static int lua_java_callback_entry(lua_State* L) {
 JNIEXPORT void JNICALL Java_com_luajava_LuaRuntime__1registerCallback
   (JNIEnv* env, jobject obj, jlong Lptr, jstring luaName, jobject callback) {
     LUA_LOCK();
+    if (Lptr == 0) {
+        LUA_UNLOCK();
+        throwJavaException(env, "com/luajava/exception/LuaRuntimeError", "LuaRuntime has been closed");
+        return;
+    }
     lua_State* L = (lua_State*)(uintptr_t)Lptr;
     const char* name = (*env)->GetStringUTFChars(env, luaName, NULL);
 
