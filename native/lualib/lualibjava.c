@@ -265,7 +265,11 @@ static jint java_table_size(JNIEnv* env, jobject obj) {
 }
 
 // 该函数由 push_java 值转换链路调用：Map/List → JavaTable，其余 → 原 Java userdata。
-int java_table_dispatch(lua_State* L, jobject obj) {
+// selfIdx > 0 表示这是某个方法调用的返回值，且该位置是接收者 userdata：
+// 若返回的就是接收者本身（Java 里的 return this），直接复用已有 userdata，
+// 既省掉 new_java_object_ud 的一串 JNI 调用与一个 global ref，也保住同一性
+// （`sb:append(x) == sb` 为真，链式调用不会堆积包装对象）。
+int java_table_dispatch_ex(lua_State* L, jobject obj, int selfIdx) {
     if (!obj) { lua_pushnil(L); return 1; }
     JNIEnv* env = getEnv();
     jclass mapCls  = (*env)->FindClass(env, "java/util/Map");
@@ -284,7 +288,18 @@ int java_table_dispatch(lua_State* L, jobject obj) {
         lua_setmetatable(L, -2);
         return 1;
     }
+    if (selfIdx > 0) {
+        JavaUserdata* self = (JavaUserdata*)luaL_testudata(L, selfIdx, JAVAOBJECT_META);
+        if (self && self->obj && (*env)->IsSameObject(env, self->obj, obj)) {
+            lua_pushvalue(L, selfIdx);
+            return 1;
+        }
+    }
     return new_java_object_ud(L, obj);
+}
+
+int java_table_dispatch(lua_State* L, jobject obj) {
+    return java_table_dispatch_ex(L, obj, -1);
 }
 
 // __index：只读取目标，值经 push_boxed_object 递归转换（嵌套容器自动再包成 JavaTable）
@@ -1001,8 +1016,9 @@ static jobject box_arg_for_class(JNIEnv* env, lua_State* L, int idx, jclass pcls
         }
     }
 
-// 把 Java 对象（含装箱对象）转换为 Lua 值压栈，返回压入个数
-static int push_boxed_object(lua_State* L, JNIEnv* env, jobject val) {
+// 把 Java 对象（含装箱对象）转换为 Lua 值压栈，返回压入个数。
+// selfIdx 语义同 push_java_arg_ex：仅在最终落到“普通对象 userdata”时才复用接收者。
+static int push_boxed_object_ex(lua_State* L, JNIEnv* env, jobject val, int selfIdx) {
     if (!val) { lua_pushnil(L); return 1; }
     jclass ocls = (*env)->GetObjectClass(env, val);
     jclass strCls = (*env)->FindClass(env, "java/lang/String");
@@ -1043,12 +1059,17 @@ static int push_boxed_object(lua_State* L, JNIEnv* env, jobject val) {
             push_luafunc_to_lua(L, env, val);
         } else {
             (*env)->DeleteLocalRef(env, fnCls);
-            java_table_dispatch(L, val);
+            java_table_dispatch_ex(L, val, selfIdx);
         }
     }
     (*env)->DeleteLocalRef(env, strCls);
     (*env)->DeleteLocalRef(env, ocls);
     return 1;
+}
+
+// 兼容旧调用点：不参与接收者复用
+static int push_boxed_object(lua_State* L, JNIEnv* env, jobject val) {
+    return push_boxed_object_ex(L, env, val, -1);
 }
 
 // 反射查找并调用方法（Method.invoke），支持任意返回类型与自动装箱。
@@ -1172,7 +1193,7 @@ static jclass resolve_class(JNIEnv* env, const char* className) {
 // 成功返回 1（结果已压栈），找不到方法返回 -1，调用抛出异常返回 -2（错误信息已压栈）。
 static int invoke_reflective_core(lua_State* L, JNIEnv* env, jclass cls, jobject obj,
                                   const char* name, int wantStatic, int isCtor,
-                                  int startIdx, int nargs) {
+                                  int startIdx, int nargs, int selfIdx) {
     // ---- 反射解析缓存 ----
     // 键 = 类名|方法名|静态性|是否构造器|实参值形状。命中时跳过 getMethods()/getConstructors()
     // 全扫描与打分，直接复用上次选出的 Method/Constructor 对象（与本函数 Phase 2 语义一致）。
@@ -1376,7 +1397,7 @@ static int invoke_reflective_core(lua_State* L, JNIEnv* env, jclass cls, jobject
                     case 'B': lua_pushinteger(L, result.b); pushed = 1; break;
                     case 't': lua_pushinteger(L, result.s); pushed = 1; break;
                     case 'C': lua_push_java_char(L, result.c); pushed = 1; break;
-                    default:  push_boxed_object(L, env, result.l); if (result.l) (*env)->DeleteLocalRef(env, result.l); pushed = 1; break;
+                    default:  push_boxed_object_ex(L, env, result.l, selfIdx); if (result.l) (*env)->DeleteLocalRef(env, result.l); pushed = 1; break;
                 }
             } else {
                 if (lastException) free(lastException);
@@ -1412,13 +1433,13 @@ static int invoke_reflective_core(lua_State* L, JNIEnv* env, jclass cls, jobject
 // 实例/静态方法反射兜底（isCtor=0）
 static int invoke_reflective(lua_State* L, JNIEnv* env, jclass cls, jobject obj,
                              const char* name, int wantStatic,
-                             int startIdx, int nargs) {
-    return invoke_reflective_core(L, env, cls, obj, name, wantStatic, 0, startIdx, nargs);
+                             int startIdx, int nargs, int selfIdx) {
+    return invoke_reflective_core(L, env, cls, obj, name, wantStatic, 0, startIdx, nargs, selfIdx);
 }
 
-// 构造器反射兜底（isCtor=1）：成功时已把 new 出的对象压栈并返回 1
+// 构造器反射兜底（isCtor=1）：成功时已把 new 出的对象压栈并返回 1（无接收者，selfIdx 恒为 -1）
 static int invoke_reflective_ctor(lua_State* L, JNIEnv* env, jclass cls, int startIdx, int nargs) {
-    return invoke_reflective_core(L, env, cls, NULL, NULL, 0, 1, startIdx, nargs);
+    return invoke_reflective_core(L, env, cls, NULL, NULL, 0, 1, startIdx, nargs, -1);
 }
 
 // 判断类（含继承链上的 public 方法）是否存在名为 name 的方法。
@@ -1587,7 +1608,7 @@ static void push_jni_args(lua_State* L, JNIEnv* env, int startIdx, int nargs,
     }
 }
 
-static int push_java_result(lua_State* L, JNIEnv* env, jvalue result, char returnType) {
+static int push_java_result(lua_State* L, JNIEnv* env, jvalue result, char returnType, int selfIdx) {
     switch (returnType) {
         case 'V': lua_pushnil(L); return 1;
         case 'I': lua_pushinteger(L, (lua_Integer)result.i); return 1;
@@ -1602,19 +1623,22 @@ static int push_java_result(lua_State* L, JNIEnv* env, jvalue result, char retur
         }
         default:
             // Object 返回值：优先转换为 Lua 原生类型（String/数字/布尔/数组），
-            // 其余对象包装为 Java 对象 userdata —— 与 Java→Lua 传参行为一致
+            // 其余对象包装为 Java 对象 userdata —— 与 Java→Lua 传参行为一致；
+            // 若返回的就是接收者本身（return this），复用调用方已有的 userdata
             if (!result.l) { lua_pushnil(L); }
-            else { push_java_arg(L, env, result.l); }
+            else { push_java_arg_ex(L, env, result.l, selfIdx); }
             return 1;
     }
 }
 
 // 用已解析的 jmethodID 调用方法：按 paramTypes 打包/装箱参数并选择 Call*MethodA，
 // 结果交给 push_java_result。成功返回压栈个数；Java 异常时压入错误信息并返回 -2。
+// selfIdx > 0 表示接收者 userdata 在 Lua 栈上的位置：返回值若就是它（return this），
+// 直接复用该 userdata，避免每次链式调用都新建包装与 global ref。
 static int invoke_with_mid(lua_State* L, JNIEnv* env, jobject target, jclass owner,
                            jmethodID mid, int isStatic, char ret,
                            const char* params, int firstArgIdx, int nargs,
-                           const char* name) {
+                           const char* name, int selfIdx) {
     unsigned char boxed[16];
     memset(boxed, 0, sizeof(boxed));
     jvalue args[16];
@@ -1663,7 +1687,7 @@ static int invoke_with_mid(lua_State* L, JNIEnv* env, jobject target, jclass own
         }
         return -2;
     }
-    return push_java_result(L, env, result, ret);
+    return push_java_result(L, env, result, ret, selfIdx);
 }
 
 // ========== Java.Array 元方法 ==========
@@ -1805,6 +1829,9 @@ static int method_lookup_call(lua_State* L) {
 
     int firstArgIdx = 2;
     int nargs = lua_gettop(L) - 1;
+    // 冒号语法剥离出来的接收者 userdata 在栈上的位置（没有则 -1）。
+    // 方法返回 this 时复用它，避免每次链式调用都新建包装 + 新 global ref。
+    int selfIdx = -1;
 
     // 处理实例方法调用时的 self 参数（instance:method()）
     if (ml->isStatic == 0 && nargs >= 1 && lua_isuserdata(L, firstArgIdx)) {
@@ -1815,6 +1842,7 @@ static int method_lookup_call(lua_State* L) {
             if (isObj) {
                 JavaUserdata* ud = (JavaUserdata*)lua_touserdata(L, firstArgIdx);
                 if (ud && (*env)->IsSameObject(env, ud->obj, ml->obj)) {
+                    selfIdx = firstArgIdx;
                     firstArgIdx = 3;
                     nargs = lua_gettop(L) - 2;
                 }
@@ -1881,7 +1909,7 @@ static int method_lookup_call(lua_State* L) {
         if (meta_get_method(env, mkey, &method, ownerOut, &cachedStatic, &returnType, paramTypes, &cachedN)) {
             if (method) {
                 int pushed = invoke_with_mid(L, env, ml->obj, owner, method, cachedStatic,
-                                             returnType, paramTypes, firstArgIdx, nargs, ml->methodName);
+                                             returnType, paramTypes, firstArgIdx, nargs, ml->methodName, selfIdx);
                 if (owner) (*env)->DeleteLocalRef(env, owner);
                 if (cls && (jobject)cls != ml->obj) (*env)->DeleteLocalRef(env, cls);
                 if (pushed == -2) return lua_error(L);
@@ -1918,7 +1946,7 @@ static int method_lookup_call(lua_State* L) {
         if (ml->isStatic == 1 || ml->isStatic == -1) {
             // isStatic==-1 时 cls 可能已被重赋值为 Class 对象的类，静态查找需用原类
             jclass scls = (ml->isStatic == 1) ? cls : (jclass)ml->obj;
-            int pushed = invoke_reflective(L, env, scls, NULL, ml->methodName, 1, firstArgIdx, nargs);
+            int pushed = invoke_reflective(L, env, scls, NULL, ml->methodName, 1, firstArgIdx, nargs, selfIdx);
             if (pushed == -2) {
                 if (cls && (jobject)cls != ml->obj) (*env)->DeleteLocalRef(env, cls);
                 return lua_error(L);
@@ -1929,7 +1957,7 @@ static int method_lookup_call(lua_State* L) {
             }
         }
         if (ml->isStatic == 0 || ml->isStatic == -1) {
-            int pushed = invoke_reflective(L, env, cls, ml->obj, ml->methodName, 0, firstArgIdx, nargs);
+            int pushed = invoke_reflective(L, env, cls, ml->obj, ml->methodName, 0, firstArgIdx, nargs, selfIdx);
             if (pushed == -2) {
                 if (cls && (jobject)cls != ml->obj) (*env)->DeleteLocalRef(env, cls);
                 return lua_error(L);
@@ -1949,7 +1977,7 @@ static int method_lookup_call(lua_State* L) {
         meta_put_method(env, mkey, method, cls, actualIsStatic, returnType, paramTypes, nargs);
 
     int pushed = invoke_with_mid(L, env, ml->obj, cls, method, actualIsStatic,
-                                 returnType, paramTypes, firstArgIdx, nargs, ml->methodName);
+                                 returnType, paramTypes, firstArgIdx, nargs, ml->methodName, selfIdx);
     if (cls && (jobject)cls != ml->obj) (*env)->DeleteLocalRef(env, cls);
     if (pushed == -2) return lua_error(L);
     return pushed;

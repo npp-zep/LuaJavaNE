@@ -88,4 +88,23 @@ public class TestBridgeTest extends BaseTest {
         L.doString("function lw() l[2]='B'; return l[2] end");
         assertEquals("B", L.callFunction("lw"));
     }
+
+    // ========== 方向 A：Java 对象 -> Lua（返回 this 时复用 userdata） ==========
+
+    @Test
+    void luaReusesUserdataWhenJavaReturnsThis() {
+        // StringBuilder.append 返回 this：应复用调用方已有的 userdata，而不是每次新建包装
+        L.doString("sb = java.import('java.lang.StringBuilder'):new()");
+        L.doString("function chained() local r = sb:append('a') return rawequal(r, sb) end");
+        assertEquals(Boolean.TRUE, L.callFunction("chained"));
+        // 链式调用照常工作，且串起来的就是同一个对象
+        assertEquals("a1true", L.eval("local b = java.import('java.lang.StringBuilder'):new(); "
+                + "return b:append('a'):append(1):append(true):toString()")[0]);
+        // 返回非 this 的对象仍是新的包装（subList 返回新的 List 视图）
+        L.doString("l = java.import('java.util.ArrayList'):new(); l:add('a'); l:add('b')");
+        L.doString("function sub() return rawequal(l, l:subList(0, 1)) end");
+        assertEquals(Boolean.FALSE, L.callFunction("sub"));
+        // 返回 String 的方法仍按原规则转成 Lua 字符串（intern 返回自身也不能变成 userdata）
+        assertEquals("string", L.eval("return type(java.import('java.lang.String'):new('x'):intern())")[0]);
+    }
 }
