@@ -95,8 +95,8 @@ Java 对象在 C 层以 `jobject / jclass` 句柄表示，需配对释放：
 | `lua_score_with_class(env, L, idx, pc)` | **重载打分**：返回 `pc` 与栈值 `idx` 的匹配分（越小越优），`-1` 不兼容。要点：int 不越界得 0、大整数只能落 `long`；小数 `D`→0、`F`→1；引用形参用 `Class.isAssignableFrom` 判定，整数装箱 `Integer` 只承接 `Number/Object`（杜绝 `append(5)` 错配 `StringBuffer` 致 JVM SIGSEGV）；`table` 精配 `LuaTable`（0）> `Object`（4）> `Map/List/Collection`（5） |
 | `box_arg_object(env, L, idx)` | 按 Lua 值本身类型装箱成 Java 引用（`Integer/Long/Double/Boolean/valueOf`、字符串、userdata 复用、`table`→构造 `LuaTable`）；返回局部引用，调用方 `DeleteLocalRef` |
 | `box_arg_for_class(env, L, idx, pcls)` | 按**目标形参类型**装箱（含 `byte/short/char/float`）；返回局部引用 |
-| `push_boxed_object(L, env, val)` | Java 对象 → Lua 值压栈；`String/Integer/Long/Double/Float/Boolean/Short/Byte/Character` 解箱，`LuaFunctionObj` 还原为原 Lua 函数，其余走 `java_table_dispatch` |
-| `push_java_result(L, env, result, returnType)` | 按返回类型字符压栈；`Object` 返回走 `push_java_arg`（原生类型/s 容器/普通 userdata） |
+| `push_boxed_object(L, env, val)` / `push_boxed_object_ex(L, env, val, selfIdx)` | Java 对象 → Lua 值压栈；`String/Integer/Long/Double/Float/Boolean/Short/Byte/Character` 解箱，`LuaFunctionObj` 还原为原 Lua 函数，其余走 `java_table_dispatch_ex`（`selfIdx` 用于返回 `this` 时复用接收者，见 1.15） |
+| `push_java_result(L, env, result, returnType, selfIdx)` | 按返回类型字符压栈；`Object` 返回走 `push_java_arg_ex`（原生类型/容器/普通 userdata，`selfIdx` > 0 时返回 `this` 会复用接收者 userdata，见 1.15） |
 | `take_java_exception_message(env)` | 取出并清除挂起的 Java 异常，返回 `"类名: message"`（调用方 free） |
 | `resolve_class(env, className)` | 先 JNI `FindClass`，失败回退 `com/luajava/JarLoader.resolve`（`java.load` 追加的 JAR 中类）；返回局部引用 |
 
@@ -107,7 +107,7 @@ Java 对象在 C 层以 `jobject / jclass` 句柄表示，需配对释放：
 | `new_java_class_ud(L, cls)` | 包成 `Java.Class` userdata（`obj` 全局引用 + `cls` 弱引用，`isClass=1`） |
 | `new_java_object_ud(L, obj)` | 包成 `Java.Object` userdata；**若 obj 是数组则转交 `new_java_array_ud`**，保证 `java.newArray` 与 Java 方法返回的数组行为一致 |
 | `new_java_array_ud(L, env, arrayObj, arrCls)` | 包成 `Java.Array` userdata；`GetArrayLength` 填 `length`，`GetComponentType` 取元素类；`arrCls` 非 NULL 时由本函数负责释放 |
-| `java_table_dispatch(L, obj)` | 若 `obj` 是 `Map`/`List` 实例则建 `Java.Table` userdata（`isList` 标记），否则退回 `new_java_object_ud` |
+| `java_table_dispatch(L, obj)` / `java_table_dispatch_ex(L, obj, selfIdx)` | 若 `obj` 是 `Map`/`List` 实例则建 `Java.Table` userdata（`isList` 标记），否则退回 `new_java_object_ud`；`_ex` 版本在此前多一步“是否就是接收者本身”的身份比对（见 1.15） |
 | `new_method_lookup(L, obj, name, isStatic, clsName)` | 建 `Java.MethodLookup` userdata（延迟查找）；`clsName` 为目标类名（调用方通常已由 `ud_class_name` 拿到，可传 NULL，调用时再解析） |
 
 ### 1.5 方法查找与调用
@@ -127,11 +127,11 @@ Java 对象在 C 层以 `jobject / jclass` 句柄表示，需配对释放：
 | 函数 | 说明 |
 |------|------|
 | `invoke_reflective_core(L, env, cls, obj, name, wantStatic, isCtor, startIdx, nargs)` | 核心。**先查反射解析缓存**（键 `R|类名|方法名|值形状|静态·构造标志`，`reflect_shape` 生成），命中则直接复用上次选出的 `Method`/`Constructor` 跳过 Phase 1。**Phase 1**：遍历 `getMethods()`/`getConstructors()`，按名字、静态性、参数个数与 `lua_score_with_class` 总分选最佳候选。**Phase 2**：用 `jni_sig_from_class` 拼 JNI 签名、`box_arg_for_class` 装箱、用 `NewObjectA` / `Call*MethodA` 调用并按 `return_type_char_from_class` 压栈；解析出有效 `jmethodID` 时把候选对象写回缓存。返回 1 成功 / -1 无匹配 / -2 调用抛异常（信息已压栈） |
-| `invoke_reflective(...)` | `invoke_reflective_core(..., isCtor=0)` 的薄包（实例/静态方法） |
+| `invoke_reflective(...)` | `invoke_reflective_core(..., isCtor=0)` 的薄包（实例/静态方法），透传 `selfIdx` |
 | `invoke_reflective_ctor(...)` | `isCtor=1` 薄包（构造器，成功时已压栈 new 出的对象） |
 | `class_has_method(env, cls, name)` | 查类（含继承）public 方法中是否存在 `name`；供 `java_object_index` 实现“**方法优先于字段**”（如 `BigDecimal.scale()` 调用方法而非读私有字段） |
-| `method_lookup_call(L)` | `Java.MethodLookup` 的 `__call`。流程：剥离冒号传入的 self（实例）或类（`isStatic` 为 `1/-1`）；按 `M|类名|方法名|参数形状|分派模式` 查元数据缓存，**命中则直接 `invoke_with_mid` 调用**（实例调用连 `GetObjectClass` 都不做，也不取目标类引用）；未命中走快速路径 `try_find_method`，成功后写回缓存并用 `invoke_with_mid` 调用；仍失败走 `invoke_reflective`（`-1` 时静态与实例各试一次）；最后 `method not found: <名>`。清除失败/异常路径上临时 `cls` 局部引用 |
-| `invoke_with_mid(L, env, target, owner, mid, isStatic, ret, params, firstArgIdx, nargs, name)` | 用已解析的 `jmethodID` 调用：按 `params` 打包/装箱参数、按 `ret` 选 `Call*MethodA`、结果交 `push_java_result`。返回压栈个数，Java 异常时压错误串返回 `-2`（调用方 `lua_error`）。快速路径与缓存命中共用，避免两套调用代码行为漂移 |
+| `method_lookup_call(L)` | `Java.MethodLookup` 的 `__call`。流程：剥离冒号传入的 self（实例）或类（`isStatic` 为 `1/-1`），实例 self 的栈位置记入 `selfIdx`（返回值是 this 时复用，见 1.15）；按 `M|类名|方法名|参数形状|分派模式` 查元数据缓存，**命中则直接 `invoke_with_mid` 调用**（实例调用连 `GetObjectClass` 都不做，也不取目标类引用）；未命中走快速路径 `try_find_method`，成功后写回缓存并用 `invoke_with_mid` 调用；仍失败走 `invoke_reflective`（`-1` 时静态与实例各试一次）；最后 `method not found: <名>`。清除失败/异常路径上临时 `cls` 局部引用 |
+| `invoke_with_mid(L, env, target, owner, mid, isStatic, ret, params, firstArgIdx, nargs, name, selfIdx)` | 用已解析的 `jmethodID` 调用：按 `params` 打包/装箱参数、按 `ret` 选 `Call*MethodA`、结果交 `push_java_result`。返回压栈个数，Java 异常时压错误串返回 `-2`（调用方 `lua_error`）。快速路径与缓存命中共用，避免两套调用代码行为漂移；`selfIdx` 为接收者 userdata 的栈位置（见 1.15） |
 
 复查要点（改动 `method_lookup_call` 时）：
 - 缓存键的“类名”必须与未命中时解析用的类一致：实例方法取目标对象的类，静态方法取 `ml->obj`（`isStatic==-1` 时键按第一次分派前的类生成，条目里记录真正的 `actualIsStatic`）。
@@ -271,6 +271,23 @@ Java 对象在 C 层以 `jobject / jclass` 句柄表示，需配对释放：
 - 命中路径只能在锁内取引用副本（`NewLocalRef`/`NewGlobalRef`），不能把条目里的 `jobject` 直接交给调用方，否则条目被清空后会悬垂。
 - 键只含类名，同一二进制类名经不同 ClassLoader 加载时会被视为同一条目（与 `java.import` 的按名解析一致）；缓存条目持有首个类的 global ref，故对应的 `jmethodID/jfieldID` 始终有效。
 - 增删缓存点位时同步检查 `meta_put_*` 的写入条件：解析失败（如签名枚举未命中、`jm == NULL`）不写缓存，避免把失败永久固定下来。
+
+### 1.15 返回 this 时的 userdata 复用（selfIdx 链路）
+
+Java 里 `return this` 的方法（`StringBuilder#append`、`Buffer#flip` 等）返回的是同一个对象。若照常包装，每次调用都会新建 userdata + global ref + 弱引用，且 `sb:append(x) ~= sb`。实现方式：把“接收者 userdata 在哪个栈位置”一路传下去，在**值转换的最后一环**比对对象身份。
+
+| 环节 | 作用 |
+|------|------|
+| `method_lookup_call` | 冒号语法剥离实例 self 时记下 `selfIdx = firstArgIdx`（通常 2）；`Java.Class` 剥离的 self 不记录（类 ud 不是 `Java.Object`） |
+| `invoke_with_mid(..., selfIdx)` / `push_java_result(..., selfIdx)` | 透传；仅 `default`（引用返回）分支使用 |
+| `invoke_reflective_core(..., selfIdx)` → `push_boxed_object_ex(..., selfIdx)` | 反射兜底同样的透传（`StringBuilder` 这类返回具体类型的方法走这里）；构造器传 `-1` |
+| `push_java_arg_ex(L, env, arg, selfIdx)`（`luajava.c`） | `push_java_arg` 的实现体，末尾交 `java_table_dispatch_ex` |
+| `java_table_dispatch_ex(L, obj, selfIdx)` | `Map`/`List` 判定之后、`new_java_object_ud` 之前比对 `IsSameObject(self->obj, obj)`，相同则 `lua_pushvalue(L, selfIdx)` |
+
+复查要点：
+- **必须放在转换链末端**：`String`/数字/布尔/`Character`/`Map`/`List`/数组要按原规则转成 Lua 原生值（`String#intern()` 返回自身时仍得是 Lua 字符串），所以复用判定只能在“确认要包成普通对象 userdata”的那一步做。
+- 接收者位置只在冒号语法剥离成功时才有效（点号 `sb.append(x)` 没有 self 在栈上，`selfIdx` 为 `-1`，退化为原行为）。
+- 复用只是多压一份同一个 userdata 的引用，原有的 `__gc` 与引用语义不变；不要为此额外 `NewGlobalRef`。
 
 ---
 
