@@ -26,6 +26,7 @@ typedef struct {
     jobject   obj;
     char*     methodName;
     int       isStatic;
+    char*     clsName;      // 目标类名（缓存键用，可 NULL 表示调用时再解析）
 } MethodLookup;
 
 typedef struct {
@@ -125,9 +126,23 @@ static int new_java_class_ud(lua_State* L, jclass cls) {
     ud->obj = (*env)->NewGlobalRef(env, cls);
     ud->cls = (jclass)(*env)->NewWeakGlobalRef(env, cls);
     ud->isClass = 1;
+    ud->clsName = NULL;
     luaL_getmetatable(L, JAVACLASS_META);
     lua_setmetatable(L, -2);
     return 1;
+}
+
+// 取 userdata 所代表的类名（String 字段、静态方法等用的是该名字）。
+// 首次访问时才走 JNI 查询并缓存，后续成员访问直接复用，避免每次属性访问
+// 都做 GetObjectClass + Class.getName + GetStringUTFChars 一串 JNI 调用。
+static const char* ud_class_name(JavaUserdata* ud) {
+    if (ud->clsName) return ud->clsName;
+    JNIEnv* env = getEnv();
+    jclass cls = ud->cls ? (jclass)(*env)->NewLocalRef(env, ud->cls) : NULL;
+    if (!cls) cls = (*env)->GetObjectClass(env, ud->obj);
+    ud->clsName = get_class_name_from_classobj(env, cls);
+    (*env)->DeleteLocalRef(env, cls);
+    return ud->clsName;
 }
 
 // ========== Java 数组包装 ==========
@@ -216,6 +231,7 @@ int new_java_object_ud(lua_State* L, jobject obj) {
     (*env)->DeleteLocalRef(env, objCls2);
 
     ud->isClass = 0;
+    ud->clsName = NULL;
 
     luaL_getmetatable(L, JAVAOBJECT_META);
     lua_setmetatable(L, -2);
@@ -404,15 +420,336 @@ static int java_table_pairs(lua_State* L) {
     return 3;
 }
 
-static int new_method_lookup(lua_State* L, jobject obj, const char* name, int isStatic) {
+// clsName：目标类名（调用方通常已有缓存，避免调用时再查一遍），可为 NULL
+static int new_method_lookup(lua_State* L, jobject obj, const char* name, int isStatic,
+                             const char* clsName) {
     JNIEnv* env = getEnv();
     MethodLookup* ml = (MethodLookup*)lua_newuserdatauv(L, sizeof(MethodLookup), 0);
     ml->obj        = (*env)->NewGlobalRef(env, obj);
     ml->methodName = strdup(name);
     ml->isStatic   = isStatic;
+    ml->clsName    = clsName ? strdup(clsName) : NULL;
     luaL_getmetatable(L, METHODLOOKUP_META);
     lua_setmetatable(L, -2);
     return 1;
+}
+
+// ================== JNI 元数据缓存 ==================
+// 缓存 jmethodID、反射重载解析结果、jfieldID 以及“类是否含某方法”的判断，
+// 避免每次属性访问/方法调用都走反射扫描（getMethods/getFields）或重复 Get*ID。
+// 键为字符串（类名|成员名|参数形状），不持有 jclass 局部引用；方法缓存额外保存
+// 目标类的 global ref，静态调用需要它。缓存是进程级、只增不减，超过上限整体清空。
+
+#define META_CACHE_BUCKETS 1024
+#define META_CACHE_LIMIT   8192
+
+enum { MC_METHOD = 1, MC_REFLECT, MC_FIELD, MC_HASMETHOD };
+
+typedef struct MetaCacheEntry {
+    struct MetaCacheEntry* next;
+    unsigned long hash;
+    int   kind;
+    char* key;
+    // MC_METHOD
+    jmethodID mid;
+    jobject   ownerRef;
+    int       isStatic;
+    int       nparams;
+    char      ret;
+    char      params[16];
+    // MC_REFLECT
+    jobject   execRef;
+    jsize     execCount;
+    // MC_FIELD / MC_HASMETHOD
+    int     found;
+    jfieldID fid;
+    char    fsig[96];
+} MetaCacheEntry;
+
+static MetaCacheEntry* meta_buckets[META_CACHE_BUCKETS];
+static int             meta_count;
+static pthread_mutex_t meta_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static unsigned long meta_hash(const char* s) {
+    unsigned long h = 1469598103934665603UL;
+    for (; *s; s++) { h ^= (unsigned char)*s; h *= 1099511628211UL; }
+    return h;
+}
+
+static void meta_release(JNIEnv* env, MetaCacheEntry* e) {
+    if (e->ownerRef) (*env)->DeleteGlobalRef(env, e->ownerRef);
+    if (e->execRef)  (*env)->DeleteGlobalRef(env, e->execRef);
+    free(e->key);
+    free(e);
+}
+
+static void meta_clear_locked(JNIEnv* env) {
+    for (int i = 0; i < META_CACHE_BUCKETS; i++) {
+        MetaCacheEntry* e = meta_buckets[i];
+        while (e) {
+            MetaCacheEntry* next = e->next;
+            meta_release(env, e);
+            e = next;
+        }
+        meta_buckets[i] = NULL;
+    }
+    meta_count = 0;
+}
+
+static MetaCacheEntry* meta_find_locked(int kind, const char* key, unsigned long h) {
+    for (MetaCacheEntry* e = meta_buckets[h % META_CACHE_BUCKETS]; e; e = e->next) {
+        if (e->kind == kind && e->hash == h && strcmp(e->key, key) == 0) return e;
+    }
+    return NULL;
+}
+
+static MetaCacheEntry* meta_insert_locked(JNIEnv* env, int kind, const char* key, unsigned long h) {
+    if (meta_count >= META_CACHE_LIMIT) meta_clear_locked(env);
+    MetaCacheEntry* e = (MetaCacheEntry*)calloc(1, sizeof(MetaCacheEntry));
+    if (!e) return NULL;
+    e->key = strdup(key);
+    if (!e->key) { free(e); return NULL; }
+    e->kind = kind;
+    e->hash = h;
+    int b = (int)(h % META_CACHE_BUCKETS);
+    e->next = meta_buckets[b];
+    meta_buckets[b] = e;
+    meta_count++;
+    return e;
+}
+
+// 快速拼接缓存键：parts 依次拷贝，末尾追加一个整数（无意义时传 0）。
+// 成员访问/调用每次都会执行，因此不用 snprintf（其格式解析开销在热路径上可测）。
+static int meta_key(char* buf, size_t cap, const char* const* parts, int nparts, int num) {
+    size_t k = 0;
+    for (int i = 0; i < nparts; i++) {
+        size_t l = strlen(parts[i]);
+        if (k + l + 1 > cap) return 0;
+        memcpy(buf + k, parts[i], l);
+        k += l;
+    }
+    char tmp[12];
+    int n = 0;
+    unsigned u = (num < 0) ? (unsigned)(-(long)num) : (unsigned)num;
+    do { tmp[n++] = (char)('0' + u % 10); u /= 10; } while (u);
+    if (num < 0) tmp[n++] = '-';
+    if (k + (size_t)n + 1 > cap) return 0;
+    while (n) buf[k++] = tmp[--n];
+    buf[k] = 0;
+    return 1;
+}
+
+// 方法缓存：命中返回 1。owner 非 NULL 时写回静态调用目标类的新局部引用（调用方释放）；
+// 实例调用不需要目标类，传 NULL 可省掉一次 NewLocalRef/DeleteLocalRef。
+static int meta_get_method(JNIEnv* env, const char* key, jmethodID* mid, jobject* owner,
+                           int* isStatic, char* ret, char* params, int* nparams) {
+    unsigned long h = meta_hash(key);
+    int hit = 0;
+    pthread_mutex_lock(&meta_mutex);
+    MetaCacheEntry* e = meta_find_locked(MC_METHOD, key, h);
+    if (e) {
+        *mid = e->mid;
+        *isStatic = e->isStatic;
+        *ret = e->ret;
+        *nparams = e->nparams;
+        if (params) memcpy(params, e->params, sizeof(e->params));
+        if (owner) *owner = e->ownerRef ? (*env)->NewLocalRef(env, e->ownerRef) : NULL;
+        hit = 1;
+    }
+    pthread_mutex_unlock(&meta_mutex);
+    return hit;
+}
+
+static void meta_put_method(JNIEnv* env, const char* key, jmethodID mid, jclass owner,
+                            int isStatic, char ret, const char* params, int nparams) {
+    unsigned long h = meta_hash(key);
+    pthread_mutex_lock(&meta_mutex);
+    MetaCacheEntry* e = meta_find_locked(MC_METHOD, key, h);
+    if (!e) {
+        e = meta_insert_locked(env, MC_METHOD, key, h);
+        if (e) {
+            e->mid = mid;
+            e->isStatic = isStatic;
+            e->ret = ret;
+            e->nparams = nparams;
+            if (params && nparams > 0)
+                memcpy(e->params, params, (size_t)(nparams < 16 ? nparams : 16));
+            e->ownerRef = owner ? (*env)->NewGlobalRef(env, owner) : NULL;
+        }
+    }
+    pthread_mutex_unlock(&meta_mutex);
+}
+
+// 反射解析缓存：返回 Method/Constructor 的新 global 引用（调用方按原逻辑 DeleteGlobalRef）
+static jobject meta_get_reflect(JNIEnv* env, const char* key, jsize* count) {
+    unsigned long h = meta_hash(key);
+    jobject ref = NULL;
+    pthread_mutex_lock(&meta_mutex);
+    MetaCacheEntry* e = meta_find_locked(MC_REFLECT, key, h);
+    if (e && e->execRef) {
+        ref = (*env)->NewGlobalRef(env, e->execRef);
+        *count = e->execCount;
+    }
+    pthread_mutex_unlock(&meta_mutex);
+    return ref;
+}
+
+static void meta_put_reflect(JNIEnv* env, const char* key, jobject exec, jsize count) {
+    unsigned long h = meta_hash(key);
+    pthread_mutex_lock(&meta_mutex);
+    MetaCacheEntry* e = meta_find_locked(MC_REFLECT, key, h);
+    if (!e) {
+        e = meta_insert_locked(env, MC_REFLECT, key, h);
+        if (e) {
+            e->execRef = (*env)->NewGlobalRef(env, exec);
+            e->execCount = count;
+        }
+    }
+    pthread_mutex_unlock(&meta_mutex);
+}
+
+// 字段缓存：命中返回 1；fid 为 NULL 表示“已确认不存在”，sig 写回命中签名
+static int meta_get_field(JNIEnv* env, const char* key, jfieldID* fid, char* sig, size_t cap) {
+    (void)env;
+    unsigned long h = meta_hash(key);
+    int hit = 0;
+    pthread_mutex_lock(&meta_mutex);
+    MetaCacheEntry* e = meta_find_locked(MC_FIELD, key, h);
+    if (e) {
+        *fid = e->fid;
+        if (sig && cap > 0) {
+            strncpy(sig, e->fsig, cap - 1);
+            sig[cap - 1] = 0;
+        }
+        hit = 1;
+    }
+    pthread_mutex_unlock(&meta_mutex);
+    return hit;
+}
+
+// 字段缓存：key 由调用方拼接。owner 为字段所属类，缓存持有它的 global ref：
+// jfieldID 在类被卸载后失效，持有类引用可保证条目生命周期内 ID 一直有效。
+static void meta_put_field(JNIEnv* env, const char* key, jclass owner, jfieldID fid, const char* sig) {
+    unsigned long h = meta_hash(key);
+    pthread_mutex_lock(&meta_mutex);
+    MetaCacheEntry* e = meta_find_locked(MC_FIELD, key, h);
+    if (!e) {
+        e = meta_insert_locked(env, MC_FIELD, key, h);
+        if (e) {
+            e->fid = fid;
+            e->found = fid ? 1 : 0;
+            e->ownerRef = owner ? (*env)->NewGlobalRef(env, owner) : NULL;
+            if (sig) {
+                strncpy(e->fsig, sig, sizeof(e->fsig) - 1);
+                e->fsig[sizeof(e->fsig) - 1] = 0;
+            }
+        }
+    }
+    pthread_mutex_unlock(&meta_mutex);
+}
+
+static int meta_get_hasmethod(JNIEnv* env, const char* key, int* found) {
+    (void)env;
+    unsigned long h = meta_hash(key);
+    int hit = 0;
+    pthread_mutex_lock(&meta_mutex);
+    MetaCacheEntry* e = meta_find_locked(MC_HASMETHOD, key, h);
+    if (e) { *found = e->found; hit = 1; }
+    pthread_mutex_unlock(&meta_mutex);
+    return hit;
+}
+
+static void meta_put_hasmethod(JNIEnv* env, const char* key, int found) {
+    unsigned long h = meta_hash(key);
+    pthread_mutex_lock(&meta_mutex);
+    MetaCacheEntry* e = meta_find_locked(MC_HASMETHOD, key, h);
+    if (!e) {
+        e = meta_insert_locked(env, MC_HASMETHOD, key, h);
+        if (e) e->found = found;
+    }
+    pthread_mutex_unlock(&meta_mutex);
+}
+
+// 快速路径参数形状：与 get_java_type_char 完全一致（整数区分 int/long），
+// 因为重载组合只取决于这些字符，与具体值无关。
+static void fast_shape(lua_State* L, int start, int nargs, char* out, size_t cap) {
+    size_t k = 0;
+    for (int i = 0; i < nargs && k + 1 < cap; i++) {
+        int idx = start + i;
+        char c;
+        switch (lua_type(L, idx)) {
+            case LUA_TNUMBER:
+                if (!lua_isinteger(L, idx)) {
+                    c = 'D';
+                } else {
+                    lua_Integer n = lua_tointeger(L, idx);
+                    c = (n > 2147483647LL || n < -2147483648LL) ? 'J' : 'I';
+                }
+                break;
+            case LUA_TSTRING:  c = 'S'; break;
+            case LUA_TBOOLEAN: c = 'Z'; break;
+            case LUA_TUSERDATA: {
+                c = 'O';
+                if (lua_getmetatable(L, idx)) {
+                    luaL_getmetatable(L, JAVAARRAY_META);
+                    if (lua_rawequal(L, -1, -2)) c = 'A';
+                    lua_pop(L, 2);
+                }
+                break;
+            }
+            default: c = 'O'; break;
+        }
+        out[k++] = c;
+    }
+    out[k] = 0;
+}
+
+// 反射评分依赖取值范围与 userdata 运行时类，因此形状编码必须是“值类”：
+// 整数用 4 位掩码（fits byte/short/int/char），userdata 带类名。
+static void reflect_shape(JNIEnv* env, lua_State* L, int start, int nargs, char* out, size_t cap) {
+    size_t k = 0;
+    for (int i = 0; i < nargs && k + 2 < cap; i++) {
+        int idx = start + i;
+        switch (lua_type(L, idx)) {
+            case LUA_TNIL:     out[k++] = 'n'; break;
+            case LUA_TBOOLEAN: out[k++] = 'z'; break;
+            case LUA_TSTRING:  out[k++] = 's'; break;
+            case LUA_TTABLE:   out[k++] = 't'; break;
+            case LUA_TNUMBER: {
+                if (!lua_isinteger(L, idx)) { out[k++] = 'd'; break; }
+                lua_Integer n = lua_tointeger(L, idx);
+                int m = 0;
+                if (n >= -128 && n <= 127) m |= 1;
+                if (n >= -32768 && n <= 32767) m |= 2;
+                if (n >= -2147483648LL && n <= 2147483647LL) m |= 4;
+                if (n >= 0 && n <= 65535) m |= 8;
+                out[k++] = (char)('a' + m);
+                break;
+            }
+            case LUA_TUSERDATA: {
+                jobject o = NULL;
+                JavaUserdata* ud = (JavaUserdata*)luaL_testudata(L, idx, JAVAOBJECT_META);
+                if (ud) o = ud->obj;
+                else {
+                    JavaArray* ar = (JavaArray*)luaL_testudata(L, idx, JAVAARRAY_META);
+                    if (ar) o = ar->arrayObj;
+                }
+                out[k++] = 'o';
+                if (o) {
+                    jclass c = (*env)->GetObjectClass(env, o);
+                    char* cn = get_class_name_from_classobj(env, c);
+                    (*env)->DeleteLocalRef(env, c);
+                    int l = snprintf(out + k, cap - k, "%u:%s", (unsigned)strlen(cn), cn);
+                    free(cn);
+                    if (l > 0 && (size_t)l < cap - k) k += (size_t)l;
+                    else k = cap - 1;
+                }
+                break;
+            }
+            default: out[k++] = 'x'; break;
+        }
+    }
+    out[k] = 0;
 }
 
 // ========== 反射工具：类型映射与装箱 ==========
@@ -822,17 +1159,18 @@ static jclass resolve_class(JNIEnv* env, const char* className) {
 static int invoke_reflective_core(lua_State* L, JNIEnv* env, jclass cls, jobject obj,
                                   const char* name, int wantStatic, int isCtor,
                                   int startIdx, int nargs) {
-    jclass classCls = (*env)->FindClass(env, "java/lang/Class");
-    jmethodID getExecs = isCtor
-        ? (*env)->GetMethodID(env, classCls, "getConstructors", "()[Ljava/lang/reflect/Constructor;")
-        : (*env)->GetMethodID(env, classCls, "getMethods", "()[Ljava/lang/reflect/Method;");
-    jobjectArray execs = (jobjectArray)(*env)->CallObjectMethod(env, cls, getExecs);
-    if ((*env)->ExceptionCheck(env)) {
-        (*env)->ExceptionClear(env);
-        (*env)->DeleteLocalRef(env, classCls);
-        return -1;
+    // ---- 反射解析缓存 ----
+    // 键 = 类名|方法名|静态性|是否构造器|实参值形状。命中时跳过 getMethods()/getConstructors()
+    // 全扫描与打分，直接复用上次选出的 Method/Constructor 对象（与本函数 Phase 2 语义一致）。
+    char rshape[256];
+    reflect_shape(env, L, startIdx, nargs, rshape, sizeof(rshape));
+    char rkey[768];
+    {
+        char* cn = get_class_name_from_classobj(env, cls);
+        const char* rparts[] = { "R|", cn, "|", isCtor ? "<init>" : name, "|", rshape, "|" };
+        if (!meta_key(rkey, sizeof(rkey), rparts, 7, wantStatic * 2 + isCtor)) rkey[0] = 0;
+        free(cn);
     }
-    jsize count = (*env)->GetArrayLength(env, execs);
 
     jclass execCls = isCtor
         ? (*env)->FindClass(env, "java/lang/reflect/Constructor")
@@ -845,53 +1183,70 @@ static int invoke_reflective_core(lua_State* L, JNIEnv* env, jclass cls, jobject
     jclass modCls = (*env)->FindClass(env, "java/lang/reflect/Modifier");
     jmethodID isStaticM = (*env)->GetStaticMethodID(env, modCls, "isStatic", "(I)Z");
 
-    // ---- Phase 1: 打分选最佳候选 ----
     jobject best = NULL;          // 全局引用：方法/构造器对象
     jsize bestPcount = 0;
-    int bestTotal = INT_MAX;
-    for (jsize i = 0; i < count; i++) {
-        jobject m = (*env)->GetObjectArrayElement(env, execs, i);
-        int ok = 1;
-        if (!isCtor) {
-            jstring mn = (jstring)(*env)->CallObjectMethod(env, m, getName);
-            const char* mnc = (*env)->GetStringUTFChars(env, mn, NULL);
-            ok = (strcmp(mnc, name) == 0);
-            (*env)->ReleaseStringUTFChars(env, mn, mnc);
-            (*env)->DeleteLocalRef(env, mn);
-            if (ok) {
-                jboolean mStatic = (*env)->CallStaticBooleanMethod(env, modCls, isStaticM,
-                     (*env)->CallIntMethod(env, m, getMods));
-                if ((jboolean)wantStatic != mStatic) ok = 0;
-            }
-        }
-        jobjectArray ptypes = (jobjectArray)(*env)->CallObjectMethod(env, m, getParams);
-        jsize pcount = (*env)->GetArrayLength(env, ptypes);
-        if (ok && pcount == (jsize)nargs) {
-            int total = 0;
-            for (jsize p = 0; p < pcount; p++) {
-                jclass pc = (jclass)(*env)->GetObjectArrayElement(env, ptypes, p);
-                int s = lua_score_with_class(env, L, startIdx + (int)p, pc);
-                (*env)->DeleteLocalRef(env, pc);
-                if (s < 0) { total = -1; break; }
-                total += s;
-            }
-            if (total >= 0 && total < bestTotal) {
-                bestTotal = total;
-                bestPcount = pcount;
-                if (best) (*env)->DeleteGlobalRef(env, best);
-                best = (*env)->NewGlobalRef(env, m);
-            }
-        }
-        (*env)->DeleteLocalRef(env, ptypes);
-        (*env)->DeleteLocalRef(env, m);
-    }
-    (*env)->DeleteLocalRef(env, execs);
+    int fromCache = rkey[0] && (best = meta_get_reflect(env, rkey, &bestPcount)) != NULL;
 
-    if (!best) {
-        (*env)->DeleteLocalRef(env, modCls);
-        (*env)->DeleteLocalRef(env, execCls);
+    // ---- Phase 1: 打分选最佳候选（缓存命中时跳过） ----
+    if (!fromCache) {
+        jclass classCls = (*env)->FindClass(env, "java/lang/Class");
+        jmethodID getExecs = isCtor
+            ? (*env)->GetMethodID(env, classCls, "getConstructors", "()[Ljava/lang/reflect/Constructor;")
+            : (*env)->GetMethodID(env, classCls, "getMethods", "()[Ljava/lang/reflect/Method;");
+        jobjectArray execs = (jobjectArray)(*env)->CallObjectMethod(env, cls, getExecs);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+            (*env)->DeleteLocalRef(env, classCls);
+            (*env)->DeleteLocalRef(env, modCls);
+            (*env)->DeleteLocalRef(env, execCls);
+            return -1;
+        }
+        jsize count = (*env)->GetArrayLength(env, execs);
+        int bestTotal = INT_MAX;
+        for (jsize i = 0; i < count; i++) {
+            jobject m = (*env)->GetObjectArrayElement(env, execs, i);
+            int ok = 1;
+            if (!isCtor) {
+                jstring mn = (jstring)(*env)->CallObjectMethod(env, m, getName);
+                const char* mnc = (*env)->GetStringUTFChars(env, mn, NULL);
+                ok = (strcmp(mnc, name) == 0);
+                (*env)->ReleaseStringUTFChars(env, mn, mnc);
+                (*env)->DeleteLocalRef(env, mn);
+                if (ok) {
+                    jboolean mStatic = (*env)->CallStaticBooleanMethod(env, modCls, isStaticM,
+                         (*env)->CallIntMethod(env, m, getMods));
+                    if ((jboolean)wantStatic != mStatic) ok = 0;
+                }
+            }
+            jobjectArray ptypes = (jobjectArray)(*env)->CallObjectMethod(env, m, getParams);
+            jsize pcount = (*env)->GetArrayLength(env, ptypes);
+            if (ok && pcount == (jsize)nargs) {
+                int total = 0;
+                for (jsize p = 0; p < pcount; p++) {
+                    jclass pc = (jclass)(*env)->GetObjectArrayElement(env, ptypes, p);
+                    int s = lua_score_with_class(env, L, startIdx + (int)p, pc);
+                    (*env)->DeleteLocalRef(env, pc);
+                    if (s < 0) { total = -1; break; }
+                    total += s;
+                }
+                if (total >= 0 && total < bestTotal) {
+                    bestTotal = total;
+                    bestPcount = pcount;
+                    if (best) (*env)->DeleteGlobalRef(env, best);
+                    best = (*env)->NewGlobalRef(env, m);
+                }
+            }
+            (*env)->DeleteLocalRef(env, ptypes);
+            (*env)->DeleteLocalRef(env, m);
+        }
+        (*env)->DeleteLocalRef(env, execs);
         (*env)->DeleteLocalRef(env, classCls);
-        return -1;
+
+        if (!best) {
+            (*env)->DeleteLocalRef(env, modCls);
+            (*env)->DeleteLocalRef(env, execCls);
+            return -1;
+        }
     }
 
     // ---- Phase 2: 构造 JNI 签名、装箱参数并调用 ----
@@ -1026,10 +1381,11 @@ static int invoke_reflective_core(lua_State* L, JNIEnv* env, jclass cls, jobject
     (*env)->DeleteLocalRef(env, declaringCls);
     for (jsize p = 0; p < bestPcount; p++) (*env)->DeleteLocalRef(env, pcs[p]);
     free(pcs);
+    // 已解析出有效 jmethodID 时写入缓存，后续同形状调用可跳过 Phase 1 扫描
+    if (!fromCache && jm && rkey[0]) meta_put_reflect(env, rkey, best, bestPcount);
     (*env)->DeleteGlobalRef(env, best);
     (*env)->DeleteLocalRef(env, modCls);
     (*env)->DeleteLocalRef(env, execCls);
-    (*env)->DeleteLocalRef(env, classCls);
     if (pushed == -1 && lastException) {
         lua_pushfstring(L, "Java exception: %s", lastException);
         free(lastException);
@@ -1272,6 +1628,63 @@ static int push_java_result(lua_State* L, JNIEnv* env, jvalue result, char retur
     }
 }
 
+// 用已解析的 jmethodID 调用方法：按 paramTypes 打包/装箱参数并选择 Call*MethodA，
+// 结果交给 push_java_result。成功返回压栈个数；Java 异常时压入错误信息并返回 -2。
+static int invoke_with_mid(lua_State* L, JNIEnv* env, jobject target, jclass owner,
+                           jmethodID mid, int isStatic, char ret,
+                           const char* params, int firstArgIdx, int nargs,
+                           const char* name) {
+    unsigned char boxed[16];
+    memset(boxed, 0, sizeof(boxed));
+    jvalue args[16];
+    memset(args, 0, sizeof(args));
+    int n = nargs > 16 ? 16 : nargs;
+    push_jni_args(L, env, firstArgIdx, n, args, params, boxed);
+
+    jvalue result;
+    memset(&result, 0, sizeof(result));
+    jobject tgt = isStatic ? (jobject)owner : target;
+
+    if (isStatic) {
+        switch (ret) {
+            case 'S': result.l = (*env)->CallStaticObjectMethodA(env, owner, mid, args); break;
+            case 'I': result.i = (*env)->CallStaticIntMethodA(env, owner, mid, args); break;
+            case 'D': result.d = (*env)->CallStaticDoubleMethodA(env, owner, mid, args); break;
+            case 'F': result.f = (*env)->CallStaticFloatMethodA(env, owner, mid, args); break;
+            case 'Z': result.z = (*env)->CallStaticBooleanMethodA(env, owner, mid, args); break;
+            case 'V': (*env)->CallStaticVoidMethodA(env, owner, mid, args); break;
+            case 'J': result.j = (*env)->CallStaticLongMethodA(env, owner, mid, args); break;
+            default:  result.l = (*env)->CallStaticObjectMethodA(env, owner, mid, args); break;
+        }
+    } else {
+        switch (ret) {
+            case 'S': result.l = (*env)->CallObjectMethodA(env, tgt, mid, args); break;
+            case 'I': result.i = (*env)->CallIntMethodA(env, tgt, mid, args); break;
+            case 'D': result.d = (*env)->CallDoubleMethodA(env, tgt, mid, args); break;
+            case 'F': result.f = (*env)->CallFloatMethodA(env, tgt, mid, args); break;
+            case 'Z': result.z = (*env)->CallBooleanMethodA(env, tgt, mid, args); break;
+            case 'V': (*env)->CallVoidMethodA(env, tgt, mid, args); break;
+            case 'J': result.j = (*env)->CallLongMethodA(env, tgt, mid, args); break;
+            default:  result.l = (*env)->CallObjectMethodA(env, tgt, mid, args); break;
+        }
+    }
+
+    for (int i = 0; i < n; i++)
+        if (boxed[i] && args[i].l) (*env)->DeleteLocalRef(env, args[i].l);
+
+    if ((*env)->ExceptionCheck(env)) {
+        char* msg = take_java_exception_message(env);
+        if (msg) {
+            lua_pushfstring(L, "Java exception in %s: %s", name, msg);
+            free(msg);
+        } else {
+            lua_pushfstring(L, "Java exception in %s", name);
+        }
+        return -2;
+    }
+    return push_java_result(L, env, result, ret);
+}
+
 // ========== Java.Array 元方法 ==========
 static int java_array_index(lua_State* L) {
     JNIEnv* env = getEnv();
@@ -1458,15 +1871,47 @@ static int method_lookup_call(lua_State* L) {
     if (ml->isStatic == 1) {
         cls = (jclass)ml->obj;
         actualIsStatic = 1;
-        if (useFastPath) method = try_find_method(env, cls, ml->methodName, L, firstArgIdx, nargs, &returnType, paramTypes, 1);
     } else if (ml->isStatic == 0) {
         cls = (*env)->GetObjectClass(env, ml->obj);
         actualIsStatic = 0;
+    } else {
+        // isStatic == -1: 自动检测（ml->obj 是 Class 对象），静态优先
+        cls = (jclass)ml->obj;
+    }
+
+    // ---- 缓存查找：按“类名|方法名|分派模式|参数形状”命中则跳过重载扫描 ----
+    char shape[64];
+    fast_shape(L, firstArgIdx, nargs, shape, sizeof(shape));
+    char mkey[512];
+    // 类名优先用 MethodLookup 创建时缓存的（属性访问路径已查过），避免每次调用再查一遍
+    char* tmpName = NULL;
+    const char* clsName = ml->clsName;
+    if (!clsName) clsName = tmpName = get_class_name_from_classobj(env, cls);
+    const char* keyParts[] = { "M|", clsName, "|", ml->methodName, "|", shape, "|" };
+    int cacheable = nargs <= 16 && meta_key(mkey, sizeof(mkey), keyParts, 7, ml->isStatic);
+    free(tmpName);
+
+    if (cacheable) {
+        jclass owner = NULL;
+        int cachedStatic = 0, cachedN = 0;
+        // 实例调用（isStatic == 0）不需要目标类引用
+        jobject* ownerOut = (ml->isStatic == 0) ? NULL : &owner;
+        if (meta_get_method(env, mkey, &method, ownerOut, &cachedStatic, &returnType, paramTypes, &cachedN)) {
+            int pushed = invoke_with_mid(L, env, ml->obj, owner, method, cachedStatic,
+                                         returnType, paramTypes, firstArgIdx, nargs, ml->methodName);
+            if (owner) (*env)->DeleteLocalRef(env, owner);
+            if (cls && (jobject)cls != ml->obj) (*env)->DeleteLocalRef(env, cls);
+            if (pushed == -2) return lua_error(L);
+            return pushed;
+        }
+    }
+
+    if (ml->isStatic == 1) {
+        if (useFastPath) method = try_find_method(env, cls, ml->methodName, L, firstArgIdx, nargs, &returnType, paramTypes, 1);
+    } else if (ml->isStatic == 0) {
         if (useFastPath) method = try_find_method(env, cls, ml->methodName, L, firstArgIdx, nargs, &returnType, paramTypes, 0);
     } else {
-        // isStatic == -1: 自动检测（ml->obj 是 Class 对象）
         // 先尝试静态方法
-        cls = (jclass)ml->obj;
         if (useFastPath) method = try_find_method(env, cls, ml->methodName, L, firstArgIdx, nargs, &returnType, paramTypes, 1);
         if (method) {
             actualIsStatic = 1;
@@ -1511,60 +1956,15 @@ static int method_lookup_call(lua_State* L) {
         return 0;
     }
 
-    // 构建参数：按解析出的真实形参类型打包，标量->引用自动装箱
-    unsigned char boxed[16];
-    memset(boxed, 0, sizeof(boxed));
+    // 解析成功：写入缓存（方法名+分派模式+参数形状已唯一确定 jmethodID），再统一调用
+    if (cacheable)
+        meta_put_method(env, mkey, method, cls, actualIsStatic, returnType, paramTypes, nargs);
 
-    jvalue args[nargs];
-    memset(args, 0, sizeof(args));
-    push_jni_args(L, env, firstArgIdx, nargs, args, paramTypes, boxed);
-
-    jvalue result;
-    memset(&result, 0, sizeof(result));
-
-    if (actualIsStatic == 1) {
-        switch (returnType) {
-            case 'S': result.l = (*env)->CallStaticObjectMethodA(env, cls, method, args); break;
-            case 'I': result.i = (*env)->CallStaticIntMethodA(env, cls, method, args); break;
-            case 'D': result.d = (*env)->CallStaticDoubleMethodA(env, cls, method, args); break;
-            case 'Z': result.z = (*env)->CallStaticBooleanMethodA(env, cls, method, args); break;
-            case 'V': (*env)->CallStaticVoidMethodA(env, cls, method, args); break;
-            case 'J': result.j = (*env)->CallStaticLongMethodA(env, cls, method, args); break;
-            default:  result.l = (*env)->CallStaticObjectMethodA(env, cls, method, args); break;
-        }
-    } else {
-        switch (returnType) {
-            case 'S': result.l = (*env)->CallObjectMethodA(env, ml->obj, method, args); break;
-            case 'I': result.i = (*env)->CallIntMethodA(env, ml->obj, method, args); break;
-            case 'D': result.d = (*env)->CallDoubleMethodA(env, ml->obj, method, args); break;
-            case 'Z': result.z = (*env)->CallBooleanMethodA(env, ml->obj, method, args); break;
-            case 'V': (*env)->CallVoidMethodA(env, ml->obj, method, args); break;
-            case 'J': result.j = (*env)->CallLongMethodA(env, ml->obj, method, args); break;
-            default:  result.l = (*env)->CallObjectMethodA(env, ml->obj, method, args); break;
-        }
-    }
-
-    // 清理装箱/字符串生成的局部引用
-    for (int i = 0; i < nargs && i < 16; i++) {
-        if (boxed[i] && args[i].l) {
-            (*env)->DeleteLocalRef(env, args[i].l);
-        }
-    }
-
-    if ((*env)->ExceptionCheck(env)) {
-        char* msg = take_java_exception_message(env);
-        if (cls && (jobject)cls != ml->obj) (*env)->DeleteLocalRef(env, cls);
-        if (msg) {
-            lua_pushfstring(L, "Java exception in %s: %s", ml->methodName, msg);
-            free(msg);
-        } else {
-            lua_pushfstring(L, "Java exception in %s", ml->methodName);
-        }
-        return lua_error(L);
-    }
-
+    int pushed = invoke_with_mid(L, env, ml->obj, cls, method, actualIsStatic,
+                                 returnType, paramTypes, firstArgIdx, nargs, ml->methodName);
     if (cls && (jobject)cls != ml->obj) (*env)->DeleteLocalRef(env, cls);
-    return push_java_result(L, env, result, returnType);
+    if (pushed == -2) return lua_error(L);
+    return pushed;
 }
 
 static int method_lookup_gc(lua_State* L) {
@@ -1572,6 +1972,7 @@ static int method_lookup_gc(lua_State* L) {
     MethodLookup* ml = (MethodLookup*)luaL_checkudata(L, 1, METHODLOOKUP_META);
     if (ml->obj) (*env)->DeleteGlobalRef(env, ml->obj);
     free(ml->methodName);
+    free(ml->clsName);
     return 0;
 }
 
@@ -1581,7 +1982,7 @@ static int method_lookup_gc(lua_State* L) {
 static int java_object_call(lua_State* L) {
     JavaUserdata* ud = (JavaUserdata*)luaL_checkudata(L, 1, JAVAOBJECT_META);
     if (!ud || !ud->obj) return luaL_error(L, "attempt to call a nil Java object");
-    new_method_lookup(L, ud->obj, "call", 0);   // push method lookup for instance "call"
+    new_method_lookup(L, ud->obj, "call", 0, ud_class_name(ud));   // push method lookup for instance "call"
     lua_rotate(L, 1, 1);                        // [obj, a1..an] -> [lookup, obj, a1..an]
     return method_lookup_call(L);
 }
@@ -1606,10 +2007,26 @@ static int java_class_call(lua_State* L) {
     char paramTypes[16];
     memset(paramTypes, 0, sizeof(paramTypes));
     jmethodID ctor = NULL;
-    if (nargs <= JAVA_MAX_FAST_ARGS)
-        ctor = try_method_combinations(env, cls, "<init>", L, 2, nargs, returnType, 0, sig, sizeof(sig), &returnType, paramTypes, 0);
+    // 构造器缓存：类名 + 参数形状唯一确定 <init> 的 jmethodID
+    char shape[64];
+    fast_shape(L, 2, nargs, shape, sizeof(shape));
+    char ctorKey[512];
+    const char* ctorParts[] = { "M|", ud_class_name(ud), "|<init>|", shape, "|" };
+    int ctorCacheable = nargs <= 16 && meta_key(ctorKey, sizeof(ctorKey), ctorParts, 5, 0);
+    if (ctorCacheable) {
+        int cachedStatic = 0, cachedN = 0;
+        char cachedRet = 'V';
+        if (!meta_get_method(env, ctorKey, &ctor, NULL, &cachedStatic, &cachedRet, paramTypes, &cachedN)) {
+            ctor = NULL;
+        }
+    }
     if (!ctor) {
-        if (nargs == 1 && lua_isuserdata(L, 2)) {
+        if (nargs <= JAVA_MAX_FAST_ARGS) {
+            ctor = try_method_combinations(env, cls, "<init>", L, 2, nargs, returnType, 0, sig, sizeof(sig), &returnType, paramTypes, 0);
+            if (ctor && ctorCacheable)
+                meta_put_method(env, ctorKey, ctor, cls, 0, 'V', paramTypes, nargs);
+        }
+        if (!ctor && nargs == 1 && lua_isuserdata(L, 2)) {
             JavaUserdata* argUd = (JavaUserdata*)luaL_testudata(L, 2, JAVAOBJECT_META);
             if (argUd) {
                 jclass argCls = (*env)->GetObjectClass(env, argUd->obj);
@@ -1620,14 +2037,16 @@ static int java_class_call(lua_State* L) {
                 }
                 paramTypes[0] = 'L';
                 (*env)->DeleteLocalRef(env, argCls);
+                if (ctor && ctorCacheable)
+                    meta_put_method(env, ctorKey, ctor, cls, 0, 'V', paramTypes, nargs);
             }
         }
-    }
-    // 签名枚举及泛化构造器均未命中时，走反射打分兜底（与 invoke_reflective 同源）
-    if (!ctor) {
-        int pushed = invoke_reflective_ctor(L, env, cls, 2, nargs);
-        if (pushed == -2) return lua_error(L);
-        if (pushed != -1) return pushed;
+        // 签名枚举及泛化构造器均未命中时，走反射打分兜底（与 invoke_reflective 同源）
+        if (!ctor) {
+            int pushed = invoke_reflective_ctor(L, env, cls, 2, nargs);
+            if (pushed == -2) return lua_error(L);
+            if (pushed != -1) return pushed;
+        }
     }
     if (!ctor || (*env)->ExceptionCheck(env)) {
         (*env)->ExceptionClear(env);
@@ -1655,6 +2074,36 @@ static int java_class_call(lua_State* L) {
     return 1;
 }
 
+// 按字段签名（只可能是 String/I/Z/D 四种之一）读取字段值并压栈。
+// 静态与实例字段两套访问器分开，供字段缓存的命中与未命中两条路径共用。
+static void push_static_field_value(lua_State* L, JNIEnv* env, jclass cls, jfieldID fid, const char* sig) {
+    if (strcmp(sig, "Ljava/lang/String;") == 0) {
+        jstring val = (jstring)(*env)->GetStaticObjectField(env, cls, fid);
+        if (val) { lua_push_java_string(L, env, val); (*env)->DeleteLocalRef(env, val); }
+        else lua_pushnil(L);
+    } else if (strcmp(sig, "I") == 0) {
+        lua_pushinteger(L, (*env)->GetStaticIntField(env, cls, fid));
+    } else if (strcmp(sig, "Z") == 0) {
+        lua_pushboolean(L, (*env)->GetStaticBooleanField(env, cls, fid));
+    } else {
+        lua_pushnumber(L, (*env)->GetStaticDoubleField(env, cls, fid));
+    }
+}
+
+static void push_instance_field_value(lua_State* L, JNIEnv* env, jobject obj, jfieldID fid, const char* sig) {
+    if (strcmp(sig, "Ljava/lang/String;") == 0) {
+        jstring val = (jstring)(*env)->GetObjectField(env, obj, fid);
+        if (val) { lua_push_java_string(L, env, val); (*env)->DeleteLocalRef(env, val); }
+        else lua_pushnil(L);
+    } else if (strcmp(sig, "I") == 0) {
+        lua_pushinteger(L, (*env)->GetIntField(env, obj, fid));
+    } else if (strcmp(sig, "Z") == 0) {
+        lua_pushboolean(L, (*env)->GetBooleanField(env, obj, fid));
+    } else {
+        lua_pushnumber(L, (*env)->GetDoubleField(env, obj, fid));
+    }
+}
+
 static int java_class_index(lua_State* L) {
     JNIEnv* env = getEnv();
     JavaUserdata* ud = (JavaUserdata*)luaL_checkudata(L, 1, JAVACLASS_META);
@@ -1664,47 +2113,37 @@ static int java_class_index(lua_State* L) {
         return 1;
     }
     jclass cls = (jclass)ud->obj;
+    const char* clsName = ud_class_name(ud);
 
-    // 尝试读取静态字段 (String)
-    jfieldID field = (*env)->GetStaticFieldID(env, cls, key, "Ljava/lang/String;");
-    if (field && !(*env)->ExceptionCheck(env)) {
-        jstring val = (jstring)(*env)->GetStaticObjectField(env, cls, field);
-        if (val) {
-            lua_push_java_string(L, env, val);
-            (*env)->DeleteLocalRef(env, val);
+    // 静态字段缓存：键 = 类名|字段名，命中直接读；负命中（确认四个签名都不存在）转方法查找
+    char fkey[512];
+    const char* fparts[] = { "GR|", clsName, "|", key, "|" };
+    int fcacheable = meta_key(fkey, sizeof(fkey), fparts, 5, 0);
+    if (fcacheable) {
+        jfieldID cfid = NULL;
+        char csig[96] = "";
+        if (meta_get_field(env, fkey, &cfid, csig, sizeof(csig))) {
+            if (!cfid) return new_method_lookup(L, ud->obj, key, -1, clsName);
+            push_static_field_value(L, env, cls, cfid, csig);
             return 1;
         }
-        lua_pushnil(L);
-        return 1;
     }
-    (*env)->ExceptionClear(env);
 
-    // 尝试读取静态字段 (int)
-    field = (*env)->GetStaticFieldID(env, cls, key, "I");
-    if (field && !(*env)->ExceptionCheck(env)) {
-        lua_pushinteger(L, (*env)->GetStaticIntField(env, cls, field));
-        return 1;
+    // 依次尝试四种字段签名（String/int/boolean/double），命中后写入缓存
+    static const char* probeSigs[4] = { "Ljava/lang/String;", "I", "Z", "D" };
+    for (int i = 0; i < 4; i++) {
+        jfieldID field = (*env)->GetStaticFieldID(env, cls, key, probeSigs[i]);
+        if (field && !(*env)->ExceptionCheck(env)) {
+            if (fcacheable) meta_put_field(env, fkey, cls, field, probeSigs[i]);
+            push_static_field_value(L, env, cls, field, probeSigs[i]);
+            return 1;
+        }
+        (*env)->ExceptionClear(env);
     }
-    (*env)->ExceptionClear(env);
-
-    // 尝试读取静态字段 (boolean)
-    field = (*env)->GetStaticFieldID(env, cls, key, "Z");
-    if (field && !(*env)->ExceptionCheck(env)) {
-        lua_pushboolean(L, (*env)->GetStaticBooleanField(env, cls, field));
-        return 1;
-    }
-    (*env)->ExceptionClear(env);
-
-    // 尝试读取静态字段 (double)
-    field = (*env)->GetStaticFieldID(env, cls, key, "D");
-    if (field && !(*env)->ExceptionCheck(env)) {
-        lua_pushnumber(L, (*env)->GetStaticDoubleField(env, cls, field));
-        return 1;
-    }
-    (*env)->ExceptionClear(env);
+    if (fcacheable) meta_put_field(env, fkey, cls, NULL, NULL);
 
     // 返回 MethodLookup，isStatic = -1 表示自动检测
-    return new_method_lookup(L, ud->obj, key, -1);
+    return new_method_lookup(L, ud->obj, key, -1, clsName);
 }
 
 static int java_class_newindex(lua_State* L) {
@@ -1713,7 +2152,16 @@ static int java_class_newindex(lua_State* L) {
     const char* key = luaL_checkstring(L, 2);
     jclass cls = (jclass)ud->obj;
     const char* sig = lua_type_to_jni_sig(L, 3);
-    jfieldID field = (*env)->GetStaticFieldID(env, cls, key, sig);
+
+    // 静态字段写入缓存：键 = 类名|字段名|签名
+    char fkey[512];
+    const char* fparts[] = { "GW|", ud_class_name(ud), "|", key, "|", sig, "|" };
+    int fcacheable = meta_key(fkey, sizeof(fkey), fparts, 7, 0);
+    jfieldID field = NULL;
+    if (!fcacheable || !meta_get_field(env, fkey, &field, NULL, 0)) {
+        field = (*env)->GetStaticFieldID(env, cls, key, sig);
+        if (field && !(*env)->ExceptionCheck(env) && fcacheable) meta_put_field(env, fkey, cls, field, sig);
+    }
     if (!field || (*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); lua_pushfstring(L, "static field not found: %s", key); return lua_error(L); }
     switch (lua_type(L, 3)) {
         case LUA_TNUMBER: if (lua_isinteger(L,3)) (*env)->SetStaticIntField(env, cls, field, (jint)lua_tointeger(L,3)); else (*env)->SetStaticDoubleField(env, cls, field, (jdouble)lua_tonumber(L,3)); break;
@@ -1753,44 +2201,73 @@ static int java_object_index(lua_State* L) {
     JavaUserdata* ud = (JavaUserdata*)luaL_checkudata(L, 1, JAVAOBJECT_META);
     const char* key = luaL_checkstring(L, 2);
     JNIEnv* env = getEnv();
-    jclass cls = (*env)->GetObjectClass(env, ud->obj);
+    const char* clsName = ud_class_name(ud);   // 惰性缓存，避免每次成员访问都查类名
 
     // 方法优先：存在同名方法时返回方法查找，避免字段遮蔽方法（如 BigDecimal.scale()）
-    if (class_has_method(env, cls, key)) {
+    char hkey[512];
+    const char* hparts[] = { "H|", clsName, "|", key, "|" };
+    int hcacheable = meta_key(hkey, sizeof(hkey), hparts, 5, 0);
+    int hasMethod;
+    if (hcacheable && meta_get_hasmethod(env, hkey, &hasMethod)) {
+        if (hasMethod) return new_method_lookup(L, ud->obj, key, 0, clsName);
+    } else {
+        jclass cls = (*env)->GetObjectClass(env, ud->obj);
+        hasMethod = class_has_method(env, cls, key);
         (*env)->DeleteLocalRef(env, cls);
-        return new_method_lookup(L, ud->obj, key, 0);
+        if (hcacheable) meta_put_hasmethod(env, hkey, hasMethod);
+        if (hasMethod) return new_method_lookup(L, ud->obj, key, 0, clsName);
     }
 
-    jfieldID field = (*env)->GetFieldID(env, cls, key, "Ljava/lang/String;");
-    if (field && !(*env)->ExceptionCheck(env)) {
-        jstring val = (jstring)(*env)->GetObjectField(env, ud->obj, field);
-        (*env)->DeleteLocalRef(env, cls);
-        if (val) { lua_push_java_string(L, env, val); (*env)->DeleteLocalRef(env, val); return 1; }
-        lua_pushnil(L); return 1;
+    // 实例字段缓存：键 = 类名|字段名，命中直接读；负命中（确认四个签名都不存在）转方法查找
+    char fkey[512];
+    const char* fparts[] = { "FR|", clsName, "|", key, "|" };
+    int fcacheable = meta_key(fkey, sizeof(fkey), fparts, 5, 0);
+    if (fcacheable) {
+        jfieldID cfid = NULL;
+        char csig[96] = "";
+        if (meta_get_field(env, fkey, &cfid, csig, sizeof(csig))) {
+            if (!cfid) return new_method_lookup(L, ud->obj, key, 0, clsName);
+            push_instance_field_value(L, env, ud->obj, cfid, csig);
+            return 1;
+        }
     }
-    (*env)->ExceptionClear(env);
-    field = (*env)->GetFieldID(env, cls, key, "I");
-    if (field && !(*env)->ExceptionCheck(env)) { lua_pushinteger(L, (*env)->GetIntField(env, ud->obj, field)); (*env)->DeleteLocalRef(env, cls); return 1; }
-    (*env)->ExceptionClear(env);
-    field = (*env)->GetFieldID(env, cls, key, "Z");
-    if (field && !(*env)->ExceptionCheck(env)) { lua_pushboolean(L, (*env)->GetBooleanField(env, ud->obj, field)); (*env)->DeleteLocalRef(env, cls); return 1; }
-    (*env)->ExceptionClear(env);
-    field = (*env)->GetFieldID(env, cls, key, "D");
-    if (field && !(*env)->ExceptionCheck(env)) { lua_pushnumber(L, (*env)->GetDoubleField(env, ud->obj, field)); (*env)->DeleteLocalRef(env, cls); return 1; }
-    (*env)->ExceptionClear(env);
+
+    jclass cls = (*env)->GetObjectClass(env, ud->obj);
+    static const char* probeSigs[4] = { "Ljava/lang/String;", "I", "Z", "D" };
+    for (int i = 0; i < 4; i++) {
+        jfieldID field = (*env)->GetFieldID(env, cls, key, probeSigs[i]);
+        if (field && !(*env)->ExceptionCheck(env)) {
+            if (fcacheable) meta_put_field(env, fkey, cls, field, probeSigs[i]);
+            (*env)->DeleteLocalRef(env, cls);
+            push_instance_field_value(L, env, ud->obj, field, probeSigs[i]);
+            return 1;
+        }
+        (*env)->ExceptionClear(env);
+    }
+    if (fcacheable) meta_put_field(env, fkey, cls, NULL, NULL);
     (*env)->DeleteLocalRef(env, cls);
-    return new_method_lookup(L, ud->obj, key, 0);
+    return new_method_lookup(L, ud->obj, key, 0, clsName);
 }
 
 static int java_object_newindex(lua_State* L) {
     JNIEnv* env = getEnv();
     JavaUserdata* ud = (JavaUserdata*)luaL_checkudata(L, 1, JAVAOBJECT_META);
     const char* key = luaL_checkstring(L, 2);
-    jclass cls = (*env)->GetObjectClass(env, ud->obj);
     const char* sig = lua_type_to_jni_sig(L, 3);
-    jfieldID field = (*env)->GetFieldID(env, cls, key, sig);
+
+    // 实例字段写入缓存：键 = 类名|字段名|签名
+    char fkey[512];
+    const char* fparts[] = { "FW|", ud_class_name(ud), "|", key, "|", sig, "|" };
+    int fcacheable = meta_key(fkey, sizeof(fkey), fparts, 7, 0);
+    jfieldID field = NULL;
+    if (!fcacheable || !meta_get_field(env, fkey, &field, NULL, 0)) {
+        jclass cls = (*env)->GetObjectClass(env, ud->obj);
+        field = (*env)->GetFieldID(env, cls, key, sig);
+        if (field && !(*env)->ExceptionCheck(env) && fcacheable) meta_put_field(env, fkey, cls, field, sig);
+        (*env)->DeleteLocalRef(env, cls);
+    }
     if (!field || (*env)->ExceptionCheck(env)) {
-        (*env)->ExceptionClear(env); (*env)->DeleteLocalRef(env, cls);
+        (*env)->ExceptionClear(env);
         lua_pushfstring(L, "field not found: %s", key); return lua_error(L);
     }
     switch (lua_type(L, 3)) {
@@ -1799,7 +2276,6 @@ static int java_object_newindex(lua_State* L) {
         case LUA_TBOOLEAN: (*env)->SetBooleanField(env, ud->obj, field, (jboolean)lua_toboolean(L,3)); break;
         default: { JavaUserdata* vud = (JavaUserdata*)luaL_testudata(L, 3, JAVAOBJECT_META); if (vud && vud->obj) (*env)->SetObjectField(env, ud->obj, field, vud->obj); break; }
     }
-    (*env)->DeleteLocalRef(env, cls);
     return 0;
 }
 
@@ -1808,6 +2284,7 @@ static int java_object_gc(lua_State* L) {
     JavaUserdata* ud = (JavaUserdata*)luaL_checkudata(L, 1, JAVAOBJECT_META);
     if (ud->obj) { (*env)->DeleteGlobalRef(env, ud->obj); ud->obj = NULL; }
     if (ud->cls) { (*env)->DeleteWeakGlobalRef(env, ud->cls); ud->cls = NULL; }
+    free(ud->clsName); ud->clsName = NULL;
     return 0;
 }
 

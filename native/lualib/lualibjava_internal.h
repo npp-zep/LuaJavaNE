@@ -26,6 +26,7 @@ typedef struct {
     jobject obj;
     jclass cls;
     int isClass;
+    char* clsName;   // 惰性缓存的类名（成员访问缓存键用），NULL 表示尚未解析
 } JavaUserdata;
 
 // ========== lualib_async.c 导出的函数 ==========
