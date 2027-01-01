@@ -295,19 +295,22 @@ static int calc_array(lua_State *L) {
     return 1;
 }
 
+// 下标统一为 0 基（与 Java.Array、Java List 一致）：有效范围 0 .. #arr-1
 static int calc_array_index(lua_State *L) {
     CalcArray *arr = (CalcArray*)luaL_checkudata(L, 1, CALC_ARRAY_META);
     int idx = (int)luaL_checkinteger(L, 2);
-    if (idx < 1 || idx > arr->len) return luaL_error(L, "index out of range");
-    lua_pushnumber(L, arr->data[idx - 1]);
+    if (idx < 0 || idx >= arr->len)
+        return luaL_error(L, "array index out of bounds: %d (size %d)", idx, arr->len);
+    lua_pushnumber(L, arr->data[idx]);
     return 1;
 }
 
 static int calc_array_newindex(lua_State *L) {
     CalcArray *arr = (CalcArray*)luaL_checkudata(L, 1, CALC_ARRAY_META);
     int idx = (int)luaL_checkinteger(L, 2);
-    if (idx < 1 || idx > arr->len) return luaL_error(L, "index out of range");
-    arr->data[idx - 1] = luaL_checknumber(L, 3);
+    if (idx < 0 || idx >= arr->len)
+        return luaL_error(L, "array index out of bounds: %d (size %d)", idx, arr->len);
+    arr->data[idx] = luaL_checknumber(L, 3);
     return 0;
 }
 
