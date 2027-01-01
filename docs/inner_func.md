@@ -172,7 +172,7 @@ Java 对象在 C 层以 `jobject / jclass` 句柄表示，需配对释放：
 | `check_java_table(L, idx)` | 校验栈值 `idx` 是 `Java.Table` userdata |
 | `java_table_size(env, obj)` | 调容器 `size()` |
 | `java_table_index(L)` | `t[k]`。List：**0 基**，越界/非整数键返回 nil（供 `for i = 0, #t-1` 与 `pairs` 使用）；Map：调 `get(key)`。结果一律 `push_boxed_object`（嵌套容器自动再包 `Java.Table`） |
-| `java_table_newindex(L)` | 写回容器。List：整数下标 `0 .. #t-1` 走 `List.set`，`#t` 走 `List.add`（追加），超出报 `list index out of bounds`，非整数键报 `list index must be an integer`；Map：`put(key, val)` |
+| `java_table_newindex(L)` | 写回容器。List：整数下标 `0 .. #t-1` 走 `List.set`；`#t`（0 基追加）与 `#t+1`（1 基兼容，`table.insert`/`t[#t+1]=v` 走这条）都走 `List.add(size, v)`；其余报 `list index out of bounds`，非整数键报 `list index must be an integer`；Map：`put(key, val)` |
 | `java_table_len(L)` | `#t` → `size()`（元素个数 = 最大合法下标 + 1） |
 | `java_table_pairs(L)` | `pairs(t)`：返回 `(next 闭包, t, 0)`；next 闭包含 3 个 upvalue（序号游标、键数、是否 List） |
 | `java_table_pairs_next(L)` | 泛型 for 的 next 闭包：依靠 upvalue 游标递推键值，**不依赖 control 参数**（control 可能是任意类型的键）；闭包实例在 for 循环内复用可安全增量；List 压 `(i-1, v)`（键 0 基，与下标一致），Map 压 `(k, v)` |
