@@ -95,16 +95,11 @@ public class TestBridgeTest extends BaseTest {
         L.doString("l = TestBridge.makeList()");
         L.doString("function lw() l[1]='B'; return l[1] end");
         assertEquals("B", L.callFunction("lw"));
-        // i == #l 是 0 基追加；i == #l+1 兼容 1 基写法（table.insert 走这条）
-        L.doString("function lapp() l[3]='D' l[#l+1]='E' return #l, l[3], l[4] end");
+        // i == #l 表示追加；越界写入报错
+        L.doString("function lapp() l[3]='D' return #l, l[3] end");
         Object[] r = L.callFunctionMultiple("lapp");
-        assertEquals(5, ((Number) r[0]).intValue());
+        assertEquals(4, ((Number) r[0]).intValue());
         assertEquals("D", r[1]);
-        assertEquals("E", r[2]);
-        L.doString("function lins() table.insert(l, 'F') return #l, l[#l - 1] end");
-        Object[] r2 = L.callFunctionMultiple("lins");
-        assertEquals(6, ((Number) r2[0]).intValue());
-        assertEquals("F", r2[1]);
         assertThrows(RuntimeException.class, () -> L.doString("l[9] = 'x'"));
         assertThrows(RuntimeException.class, () -> L.doString("l.foo = 'x'"));
     }

@@ -343,19 +343,17 @@ static int java_table_newindex(lua_State* L) {
     if (t->isList) {
         if (!lua_isinteger(L, 2)) return luaL_error(L, "list index must be an integer");
         lua_Integer i = lua_tointeger(L, 2);
-        // List 下标 0 基：0 .. #t-1 覆盖（set）；i == #t 追加（add(size, v)）。
-        // 另外兼容 1 基追加写法 i == #t+1：Lua 的 table.insert(t, v) 就是写 t[#t+1]，
-        // 放行这一种情况可以继续用 table.insert / t[#t+1] = v，不影响 0 基读取语义。
+        // List 下标同样是 0 基：0 .. #t-1 可写，i == #t 表示追加（等价 Java 的 add(size, v)）
         jint len = java_table_size(env, t->obj);
-        if (i < 0 || i > len + 1) {
+        if (i < 0 || i > len) {
             return luaL_error(L, "list index out of bounds: %d (size %d)", (int)i, (int)len);
         }
         jobject val = lua_to_java_object(L, env, 3);
         jclass cls = (*env)->GetObjectClass(env, t->obj);
-        if (i >= len) {
-            // 追加：l[#l] = v（0 基）或 l[#l+1] = v（1 基兼容，table.insert 走这条）
+        if (i == len) {
+            // 追加：l[#l] = v
             jmethodID add = (*env)->GetMethodID(env, cls, "add", "(ILjava/lang/Object;)V");
-            (*env)->CallVoidMethod(env, t->obj, add, (jint)len, val);
+            (*env)->CallVoidMethod(env, t->obj, add, (jint)i, val);
         } else {
             jmethodID set = (*env)->GetMethodID(env, cls, "set", "(ILjava/lang/Object;)Ljava/lang/Object;");
             (*env)->CallObjectMethod(env, t->obj, set, (jint)i, val);

@@ -264,14 +264,12 @@ print(#l)                               -- 长度（元素个数，等于最大�
 for i = 0, #l - 1 do print(i, l[i]) end  -- 遍历用数值 for 或 pairs
 for i, v in pairs(l) do print(i, v) end  -- pairs 的键同样是 0 基
 l[1] = "changed"                        -- 写回
-l[#l] = "y"                             -- 追加（0 基写法）：l[#l] = v 等价 List.add
-l[#l + 1] = "z"                         -- 追加（1 基写法，同样等价 add）
-table.insert(l, "w")                    -- 追加：table.insert 就是写 l[#l+1]，同样可用
+l[#l] = "y"                             -- 追加：l[#l] = v 等价 List.add
 ```
 
-写回规则：下标在 `0..#l - 1` 内为**覆盖**（`List.set`），`#l` 与 `#l + 1` 都视为**追加**（`List.add`）——后者是为了兼容 `l[#l+1] = v` 与 `table.insert` 这类 1 基写法。写入 `#l + 1` 之外会明确报错 `list index out of bounds: N (size M)`，非整数键写入报 `list index must be an integer`。读取越界（含负下标、非整数键）返回 `nil`。
+写回规则：下标在 `0..#l - 1` 内为**覆盖**（`List.set`），`#l` 为**追加**（`List.add`）；写入 `#l` 之外会明确报错 `list index out of bounds: N (size M)`，非整数键写入报 `list index must be an integer`。读取越界（含负下标、非整数键）返回 `nil`。
 
-> `Java.Array`、`Java.List` 代理以及 `calc` 数组的**下标统一都是 0 基**（与 Java 一致）：有效范围 `0 .. #x - 1`，`#x` 是元素个数。所以遍历请用 `for i = 0, #x - 1` 或 `pairs`——不要用 `ipairs`（它从 1 开始、会跳过第 0 个元素）。追加两种写法都收（`x[#x] = v` 与 `x[#x+1] = v`），因此 `table.insert(x, v)` 也能正常工作。
+> `Java.Array`、`Java.List` 代理以及 `calc` 数组的下标**统一都是 0 基**（与 Java 一致）：有效范围 `0 .. #x - 1`，`#x` 是元素个数。因此不要对它们用 `ipairs`（它从 1 开始、会跳过第 0 个元素）或 `table.insert`（它按 1 基语义写 `#l+1` 位置，会越界报错），请用 `for i = 0, #x - 1`、`pairs` 和 `l[#l] = v`。
 
 ### 8.3 table 内函数 & 可调用 Java 对象
 
