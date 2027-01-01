@@ -11,6 +11,29 @@
 
 ---
 
+## v2.6.0 要点
+
+### 性能优化
+
+- **JNI 元数据缓存**（默认开启，无需配置）：`jmethodID`、重载解析结果、`jfieldID`、`class_has_method` 四类结果按「类名 + 成员名 + 参数形状」做进程级缓存，确认不存在的成员也记负缓存，下次直接进反射兜底。x86_64 / JDK 25 实测（N=200000）：`Integer.parseInt` 2194.5ms → 约 200ms、`String#length()` 894.8ms → 约 163ms、实例字段读 694.4ms → 约 36ms、静态字段读 310.2ms → 约 35ms。
+- **返回 `this` 时复用 userdata**：`sb:append(x)` 不再新建包装对象，`rawequal(sb:append(x), sb)` 为真，链式调用不堆积包装；再叠一层按「方法 + 参数形状」缓存 `retThis` 标志的快路径，`sb:append("x")` 1328.3ms → 约 889ms（N=200000）。
+- **混合参数形状的重载在快路径即可命中**：修掉候选类型表被递归覆盖的 bug 后，`Math.max(1, 2.5)` 从 40611.5ms 且返回错误值 `1`，变为约 188ms、返回 `2.5`。
+- **Promise 注册表 O(1)**：`promise_find` / `promise_remove` 由线性链表改为 id 哈希桶，未消费 promise 变多时不再退化为 O(N²)。
+
+实测细节见下方 `### 调用性能（元数据缓存）` 小节与 [CHANGELOG.md](CHANGELOG.md)。
+
+### 破坏性更新（BREAKING）
+
+- **数组类下标统一为 1 基**：`Java.Array`（`java.newArray` / Java 方法返回的数组）从 0 基改为 1 基，与 Java `List` 惰性代理、`calc` 数组一致：有效范围 `1 .. #x`，`l[#l+1] = v` 追加（`table.insert` 同路径），`ipairs` / `pairs` 可直接用；越界读写报 `array index out of bounds: N (size M)` / `list index out of bounds: N (size M)`。**升级时需把原来的 `x[0]`、`for i = 0, #x - 1`、`l[#l] = v` 改成 1 基写法**；需要旧的严格 0 基语义请切到 `0based` 分支。
+- **`calc` 模块改名**：原 `clac` → `calc`（`require("calc")`、`luaopen_calc`），构建开关同步更名，旧脚本需要修改。
+- **`java.__agent_exec` 移除**：未文档化的内部钩子已删除，请改用 `java.complete` / Promise API。
+- **`testpkg.TestBridge` 移入 `test/`**：包名变为 `com.luajava.TestBridge`，release jar 不再携带测试夹具；`examples/table_bridge.lua` 需先执行 `make test`。
+- **`LuaRuntime.close()` 后调用 API 抛异常**：原先会段错误，现在统一抛 `LuaRuntimeError: LuaRuntime has been closed`；CLI 在脚本错误或文件缺失时退出码改为 1（原先为 0），便于 CI 判断。
+
+完整迁移说明见 [CHANGELOG.md](CHANGELOG.md)。
+
+---
+
 ## 项目结构
 
 ~~~
@@ -140,7 +163,7 @@ print(Integer.parseInt("42"))   -- 首次：解析重载后缓存
 print(Integer.parseInt("43"))   -- 之后：直接命中 jmethodID
 ~~~
 
-x86_64 / JDK 25 实测（N=200000）：`Integer.parseInt` 2194.5ms → 约 200ms、实例方法 `String#length()` 894.8ms → 约 166ms、实例字段读 694.4ms → 约 36ms、静态字段读 310.2ms → 约 35ms；混合形状（如 `Math.max(1, 2.5)`，需隐式提升）40611.5ms → 约 188ms，反射兜底路径（如 `String#split`）1440.7ms → 约 189ms。缓存键为“类名 + 成员名 + 参数形状”，不存在的成员、以及确认枚举不到签名的方法也会被记为负结果（下次直接进反射兜底），行为与之前一致。返回 `this` 的方法（如 `StringBuilder#append`）会直接复用你手里的 userdata，`sb:append(x) == sb` 为真，链式调用不再堆积包装对象。细节见 [Java4Lua.md 第 15 节](docs/Java4Lua.md)。
+x86_64 / JDK 25 实测（N=200000）：`Integer.parseInt` 2194.5ms → 约 200ms、实例方法 `String#length()` 894.8ms → 约 163ms、实例字段读 694.4ms → 约 36ms、静态字段读 310.2ms → 约 35ms；混合形状（如 `Math.max(1, 2.5)`，需隐式提升）40611.5ms → 约 188ms，反射兜底路径（如 `String#split`）1440.7ms → 约 189ms。缓存键为“类名 + 成员名 + 参数形状”，不存在的成员、以及确认枚举不到签名的方法也会被记为负结果（下次直接进反射兜底），行为与之前一致。返回 `this` 的方法（如 `StringBuilder#append`）会直接复用你手里的 userdata，`sb:append(x) == sb` 为真，链式调用不再堆积包装对象。细节见 [Java4Lua.md 第 15 节](docs/Java4Lua.md)。
 
 ### 注解绑定
 
