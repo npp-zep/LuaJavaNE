@@ -539,6 +539,8 @@ local weak_ref = gc.holdWeak(s)
 
 > 字符串按标准 UTF-8 双向转换：emoji 等增补平面字符（4 字节 UTF-8）可正确往返；非法 UTF-8 或孤立 UTF-16 代理项会替换为 `U+FFFD`。Java `char` 只能表示 BMP 字符。
 
+> **数组/容器下标**：`Java.Array`、Java `List` 惰性代理与 `calc` 数组统一为 **1 基**（有效范围 `1 .. #x`，`l[#l+1] = v` 追加），因此 `ipairs`、`pairs`、`table.insert` 与 `for i = 1, #x` 都可直接用。若需要与 Java 一致的严格 0 基语义，请使用 `0based` 分支（两分支下标不兼容，勿混用）。
+
 ---
 
 ## API 参考
