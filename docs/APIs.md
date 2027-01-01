@@ -194,11 +194,11 @@ local calc = require("calc")
 -- 创建指定大小的数组（初始化为 0）
 local a = calc.array(10000)
 
--- 访问和修改元素：下标 0 基，有效范围 0 .. #a-1
-a[0] = 3.14
-print(a[0])  -- 3.14
+-- 访问和修改元素：下标 1 基，有效范围 1 .. #a
+a[1] = 3.14
+print(a[1])  -- 3.14
 
--- 获取数组长度（元素个数，等于最大下标 + 1）
+-- 获取数组长度（元素个数，等于最大下标）
 print(#a)    -- 10000
 ~~~
 
@@ -280,8 +280,8 @@ local size = 1000000
 local a = calc.array(size)
 local b = calc.array(size)
 
--- 填充数据（下标 0 基，与 Java.Array / Java List 一致）
-for i = 0, size - 1 do
+-- 填充数据（下标 1 基，与 Java.Array / Java List 一致）
+for i = 1, size do
     a[i] = math.sin(i)
     b[i] = math.cos(i)
 end

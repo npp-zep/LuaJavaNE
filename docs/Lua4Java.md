@@ -123,7 +123,7 @@ L.setGlobal("count", 42);         // Lua: count = 42（整数）
 L.setGlobal("ratio", 0.5);        // Lua: ratio = 0.5（浮点）
 L.setGlobal("enabled", true);     // Lua: enabled = true
 L.setGlobal("buf", new StringBuilder("hi"));
-L.setGlobal("arr", new int[] {1, 2, 3});  // Java.Array，0 基索引
+L.setGlobal("arr", new int[] {1, 2, 3});  // Java.Array，1 基索引
 L.setGlobal("nothing", null);     // Lua: nothing = nil
 ```
 
@@ -494,7 +494,7 @@ A：捕获 `LuaRuntimeError`（语法错误为 `LuaSyntaxError`，二者均为 `
 A：建议调用以尽快释放本机资源。得益于引用计数，即使忘记调用或先关闭了 `LuaRuntime`，也不会崩溃：底层状态会在最后一个引用释放（含 GC 时的 `Cleaner` 兜底）后才真正关闭。
 
 **Q：如何传递数组或集合？**  
-A：Java 数组作为 `Java.Array` userdata 传入/返回（0 基索引、`#` 取长度）；`java.util.Map`/`List` 会包成带 table 语义的惰性 userdata（`#`、`pairs`/`ipairs`、写回）。Lua 原生 `table` 则以 `LuaTable` 活引用传入 Java（见 7.3）。
+A：Java 数组作为 `Java.Array` userdata 传入/返回（1 基索引、`#` 取长度）；`java.util.Map`/`List` 会包成带 table 语义的惰性 userdata（`#`、`pairs`/`ipairs`、写回）。Lua 原生 `table` 则以 `LuaTable` 活引用传入 Java（见 7.3）。
 
 **Q：如何在 Java 中拿到 Lua table 或函数？**  
 A：用 `L.getGlobalObject(name)` 取回原始类型：table 得到 `LuaTable`，function 得到 `LuaFunctionObj`；也可在 `@LuaFunction` 方法/普通 Java 方法形参中直接声明这两种类型。

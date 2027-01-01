@@ -74,32 +74,35 @@ public class TestBridgeTest extends BaseTest {
     @Test
     void luaReadsAndIteratesJavaList() {
         L.doString("l = TestBridge.makeList()");
-        // List 下标 0 基（与 Java.Array 一致）
-        L.doString("function lg() return l[0] .. l[1] .. l[2], #l end");
+        // List 下标 1 基（与 Java.Array 一致，Lua 习惯）
+        L.doString("function lg() return l[1] .. l[2] .. l[3], #l end");
         Object[] r = L.callFunctionMultiple("lg");
         assertEquals("xyz", r[0]);
         assertEquals(3, ((Number) r[1]).intValue());
         // 越界读返回 nil；非整数键不当下标
-        L.doString("function lout() return l[3], l[-1], l.foo end");
+        L.doString("function lout() return l[4], l[-1], l.foo end");
         Object[] o = L.callFunctionMultiple("lout");
         assertNull(o[0]);
         assertNull(o[1]);
         assertNull(o[2]);
-        // pairs 的键同样是 0 基
-        L.doString("function ljoin() local r='' for i,v in pairs(l) do r=r..i..':'..v..' ' end return r end");
-        assertEquals("0:x 1:y 2:z ", L.callFunction("ljoin"));
+        // ipairs 与 pairs 的键都是 1 基
+        L.doString("function ljoin() local r='' for i,v in ipairs(l) do r=r..i..':'..v..' ' end return r end");
+        assertEquals("1:x 2:y 3:z ", L.callFunction("ljoin"));
+        L.doString("function lkeys() local r='' for i,v in pairs(l) do r=r..i..v end return r end");
+        assertEquals("1x2y3z", L.callFunction("lkeys"));
     }
 
     @Test
     void luaWritesJavaList() {
         L.doString("l = TestBridge.makeList()");
-        L.doString("function lw() l[1]='B'; return l[1] end");
+        L.doString("function lw() l[2]='B'; return l[2] end");
         assertEquals("B", L.callFunction("lw"));
-        // i == #l 表示追加；越界写入报错
-        L.doString("function lapp() l[3]='D' return #l, l[3] end");
+        // i == #l+1 表示追加（table.insert 走的也是这条）；越界写入报错
+        L.doString("function lapp() l[#l+1]='D' table.insert(l, 'E') return #l, l[4], l[5] end");
         Object[] r = L.callFunctionMultiple("lapp");
-        assertEquals(4, ((Number) r[0]).intValue());
+        assertEquals(5, ((Number) r[0]).intValue());
         assertEquals("D", r[1]);
+        assertEquals("E", r[2]);
         assertThrows(RuntimeException.class, () -> L.doString("l[9] = 'x'"));
         assertThrows(RuntimeException.class, () -> L.doString("l.foo = 'x'"));
     }

@@ -198,20 +198,20 @@ print(Math.PI)   -- 输出 3.1415926535898
 ```lua
 -- 创建 int 数组
 local intArr = java.newArray("int", 5)
-intArr[0] = 10   -- 索引从 0 开始（与 Java 一致）
-intArr[1] = 20
-print(intArr[0]) -- 输出 10
+intArr[1] = 10   -- 索引从 1 开始（与 Lua 一致）
+intArr[2] = 20
+print(intArr[1]) -- 输出 10
 print(#intArr)   -- 输出 5（数组长度）
 
 -- 创建 String 数组
 local strArr = java.newArray("String", 3)
-strArr[0] = "a"
-strArr[1] = "b"
+strArr[1] = "a"
+strArr[2] = "b"
 ```
 
-**索引**：数组索引从 **0** 开始（与 Java 一致），越界访问（`idx < 0` 或 `idx >= 长度`）会抛出 `array index out of bounds` 错误；`#arr` 返回数组长度。
+**索引**：数组索引从 **1** 开始（Lua 习惯），越界访问（`idx < 1` 或 `idx > 长度`）会抛出 `array index out of bounds` 错误；`#arr` 返回数组长度。
 
-**行为统一**：Java 方法返回的数组（如 `String[]`、`int[]`）与 `java.newArray` 创建的数组使用完全相同的 `Java.Array` 包装，同样支持 0 基索引、`#` 长度和元素读写。元素读取时：`int`/`double`/`boolean` 基本类型转为对应的 Lua 值，`String` 转为 Lua 字符串，其他对象元素包装为 Java 对象 userdata。
+**行为统一**：Java 方法返回的数组（如 `String[]`、`int[]`）与 `java.newArray` 创建的数组使用完全相同的 `Java.Array` 包装，同样支持 1 基索引、`#` 长度和元素读写。元素读取时：`int`/`double`/`boolean` 基本类型转为对应的 Lua 值，`String` 转为 Lua 字符串，其他对象元素包装为 Java 对象 userdata。
 
 **错误处理**：`长度` 为负数时返回 `nil` 与 `array size must be >= 0`；不支持的 `类型名` 返回 `nil` 与 `unsupported array type: 类型名`。
 
@@ -259,17 +259,17 @@ for k, v in pairs(m) do print(k, v) end -- 遍历
 m.d = 99                                -- 写回，Java 侧 Map 实时更新
 
 local l = TestBridge.makeList()         -- 返回 List
-print(l[0])                             -- 读取（下标从 0 开始，与 Java.Array 一致）
-print(#l)                               -- 长度（元素个数，等于最大下标 + 1）
-for i = 0, #l - 1 do print(i, l[i]) end  -- 遍历用数值 for 或 pairs
-for i, v in pairs(l) do print(i, v) end  -- pairs 的键同样是 0 基
-l[1] = "changed"                        -- 写回
-l[#l] = "y"                             -- 追加：l[#l] = v 等价 List.add
+print(l[1])                             -- 读取（下标从 1 开始，与 Java.Array 一致）
+print(#l)                               -- 长度（元素个数，等于最大下标）
+for i = 1, #l do print(i, l[i]) end      -- 遍历用数值 for 或 ipairs/pairs
+for i, v in pairs(l) do print(i, v) end  -- pairs 的键同样是 1 基
+l[2] = "changed"                        -- 写回
+l[#l + 1] = "y"                         -- 追加：等价 List.add（table.insert 亦可）
 ```
 
-写回规则：下标在 `0..#l - 1` 内为**覆盖**（`List.set`），`#l` 为**追加**（`List.add`）；写入 `#l` 之外会明确报错 `list index out of bounds: N (size M)`，非整数键写入报 `list index must be an integer`。读取越界（含负下标、非整数键）返回 `nil`。
+写回规则：下标在 `1..#l` 内为**覆盖**（`List.set`），`#l + 1` 为**追加**（`List.add`）；写入其它位置会明确报错 `list index out of bounds: N (size M)`，非整数键写入报 `list index must be an integer`。读取越界（含负下标、非整数键）返回 `nil`。
 
-> `Java.Array`、`Java.List` 代理以及 `calc` 数组的下标**统一都是 0 基**（与 Java 一致）：有效范围 `0 .. #x - 1`，`#x` 是元素个数。因此不要对它们用 `ipairs`（它从 1 开始、会跳过第 0 个元素）或 `table.insert`（它按 1 基语义写 `#l+1` 位置，会越界报错），请用 `for i = 0, #x - 1`、`pairs` 和 `l[#l] = v`。
+> `Java.Array`、`Java.List` 代理以及 `calc` 数组的下标**统一都是 1 基**（与 Lua 习惯一致）：有效范围 `1 .. #x`，`#x` 是元素个数。因此 `ipairs`、`pairs`、`table.insert`、`for i = 1, #x` 都能自然使用，无需做任何下标换算。
 
 ### 8.3 table 内函数 & 可调用 Java 对象
 
@@ -284,8 +284,8 @@ end
 print(m.fib(10))                         -- 55
 
 local l = TestBridge.makeList()
-l[0] = function(a, b) return a * b end   -- 存进 Java List（下标 0 基）
-print(l[0](6, 7))                        -- 42
+l[1] = function(a, b) return a * b end   -- 存进 Java List（下标 1 基）
+print(l[1](6, 7))                        -- 42
 ```
 
 **Java 对象可直接调用（`__call`）**：`obj(args...)` 会调用其实例方法 `call(args...)`，例如 `java.util.function.Function` 风格的代理对象；对象没有 `call` 方法时明确报错 `method not found: call`。
@@ -552,7 +552,7 @@ java.cleanup()
 - Java `char` / `Character` → Lua 单字符字符串
 - Java `byte` / `short` / `int` / `long` → Lua 整数；`float` / `double` → Lua 浮点数
 - Java 布尔 → Lua `boolean`
-- Java 数组 → Lua `Java.Array` userdata（0 基索引、`#` 长度、元素读写）
+- Java 数组 → Lua `Java.Array` userdata（1 基索引、`#` 长度、元素读写）
 - Java `Map` / `List` / `Collection` → Lua 惰性容器 userdata（见第 8 节）
 - Java `LuaTable` → 还原为原 Lua table；`LuaFunctionObj` → 还原为原 Lua 函数（活引用，不复制）
 - 其他 Java 对象 → Lua Java 对象 userdata（可继续调用其方法）
@@ -569,7 +569,7 @@ java.cleanup()
 
 3. **资源释放**：Java 对象由 JVM GC 管理，但 Lua userdata 会持有 JNI 全局引用，应避免大量临时对象造成内存压力。必要时可显式调用 `java.import("java.lang.System"):gc()` 建议 GC。
 
-4. **数组索引**：Java 数组在 Lua 中索引从 0 开始（与 Java 一致），`#arr` 返回数组长度。
+4. **数组索引**：Java 数组在 Lua 中索引从 1 开始（Lua 习惯），`#arr` 返回数组长度。
 
 5. **异步超时**：默认 300 秒，可在任务参数末尾传 `{timeout=毫秒}` 覆盖（`0` 不超时）；Lua 侧暂未暴露任务取消接口。
 
@@ -600,12 +600,12 @@ print(s:length())   -- 17
 -- 静态方法
 print(System:currentTimeMillis())
 
--- 数组（索引从 0 开始，与 Java 一致）
+-- 数组（索引从 1 开始，与 Lua 习惯一致）
 local arr = java.newArray("int", 3)
-arr[0] = 10
-arr[1] = 20
-arr[2] = 30
-for i = 0, #arr - 1 do print(arr[i]) end
+arr[1] = 10
+arr[2] = 20
+arr[3] = 30
+for i = 1, #arr do print(arr[i]) end
 
 -- 异步调用
 local id = java.promise()

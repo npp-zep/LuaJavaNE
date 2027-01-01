@@ -365,8 +365,8 @@ print(calc.tgamma(5.0))     -- 24.0
 ~~~lua
 local a = calc.array(10000)
 local b = calc.array(10000)
--- 下标 0 基（与 Java.Array / Java List 一致）：有效范围 0 .. #a-1
-for i = 0, #a - 1 do a[i], b[i] = i, 1 end
+-- 下标 1 基（与 Java.Array / Java List 一致）：有效范围 1 .. #a
+for i = 1, #a do a[i], b[i] = i, 1 end
 local c = calc.batch_add(a, b)  -- 直接在 C 内存中完成，比 Lua 表循环快 83 倍
 local d = calc.batch_sin(a)     -- 逐元素求正弦
 ~~~

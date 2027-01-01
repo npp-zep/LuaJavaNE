@@ -314,13 +314,13 @@ static int java_table_index(lua_State* L) {
         // 非整数键（如 l.foo）不当作下标，避免 lua_tointeger 把任意值折成 0 后误读第 0 个元素
         if (!lua_isinteger(L, 2)) { lua_pushnil(L); return 1; }
         lua_Integer i = lua_tointeger(L, 2);
-        // 下标 0 基，与 Java.Array 一致（有效范围 0 .. #t-1）。
+        // 下标 1 基（Lua 习惯，与 Java.Array 一致）：有效范围 1 .. #t。
         // 越界返回 nil：Lua 的 ipairs/pairs 终止条件依赖它。
         jint len = java_table_size(env, t->obj);
-        if (i < 0 || i >= len) { lua_pushnil(L); return 1; }
+        if (i < 1 || i > len) { lua_pushnil(L); return 1; }
         jclass cls = (*env)->GetObjectClass(env, t->obj);
         jmethodID get = (*env)->GetMethodID(env, cls, "get", "(I)Ljava/lang/Object;");
-        result = (*env)->CallObjectMethod(env, t->obj, get, (jint)i);
+        result = (*env)->CallObjectMethod(env, t->obj, get, (jint)(i - 1));
         (*env)->DeleteLocalRef(env, cls);
     } else {
         jobject key = lua_to_java_object(L, env, 2);
@@ -343,20 +343,20 @@ static int java_table_newindex(lua_State* L) {
     if (t->isList) {
         if (!lua_isinteger(L, 2)) return luaL_error(L, "list index must be an integer");
         lua_Integer i = lua_tointeger(L, 2);
-        // List 下标同样是 0 基：0 .. #t-1 可写，i == #t 表示追加（等价 Java 的 add(size, v)）
+        // List 下标 1 基：1 .. #t 覆盖（set），i == #t+1 追加（等价 Java 的 add(size, v)）
         jint len = java_table_size(env, t->obj);
-        if (i < 0 || i > len) {
+        if (i < 1 || i > len + 1) {
             return luaL_error(L, "list index out of bounds: %d (size %d)", (int)i, (int)len);
         }
         jobject val = lua_to_java_object(L, env, 3);
         jclass cls = (*env)->GetObjectClass(env, t->obj);
-        if (i == len) {
-            // 追加：l[#l] = v
+        if (i == len + 1) {
+            // 追加：l[#l+1] = v（table.insert 走的也是这条）
             jmethodID add = (*env)->GetMethodID(env, cls, "add", "(ILjava/lang/Object;)V");
-            (*env)->CallVoidMethod(env, t->obj, add, (jint)i, val);
+            (*env)->CallVoidMethod(env, t->obj, add, (jint)len, val);
         } else {
             jmethodID set = (*env)->GetMethodID(env, cls, "set", "(ILjava/lang/Object;)Ljava/lang/Object;");
-            (*env)->CallObjectMethod(env, t->obj, set, (jint)i, val);
+            (*env)->CallObjectMethod(env, t->obj, set, (jint)(i - 1), val);
         }
         (*env)->DeleteLocalRef(env, cls);
         if (val) (*env)->DeleteLocalRef(env, val);
@@ -399,8 +399,8 @@ static int java_table_pairs_next(lua_State* L) {
     JavaTable* t = check_java_table(L, 1);
     if (!t || !t->obj) return luaL_error(L, "JavaTable: nil container");
     if (isList) {
-        // 键同样是 0 基：第 cur 个元素对应下标 cur-1
-        lua_pushinteger(L, cur - 1);
+        // 键 1 基，与下标一致（第 cur 个元素的键就是 cur）
+        lua_pushinteger(L, cur);
         jclass cls = (*env)->GetObjectClass(env, t->obj);
         jmethodID get = (*env)->GetMethodID(env, cls, "get", "(I)Ljava/lang/Object;");
         jobject v = (*env)->CallObjectMethod(env, t->obj, get, (jint)(cur - 1));
@@ -1776,13 +1776,14 @@ static int java_array_index(lua_State* L) {
     JavaArray* arr = (JavaArray*)luaL_checkudata(L, 1, JAVAARRAY_META);
     int idx = (int)luaL_checkinteger(L, 2);
 
-    if (idx < 0 || idx >= arr->length) {
+    // 下标 1 基（Lua 习惯）：有效范围 1 .. #arr，便于直接用 ipairs/#/table.insert
+    if (idx < 1 || idx > arr->length) {
         return luaL_error(L, "array index out of bounds: %d (size %d)", idx, arr->length);
     }
 
     jclass arrayCls = (*env)->FindClass(env, "java/lang/reflect/Array");
     jmethodID getMid = (*env)->GetStaticMethodID(env, arrayCls, "get", "(Ljava/lang/Object;I)Ljava/lang/Object;");
-    jobject val = (*env)->CallStaticObjectMethod(env, arrayCls, getMid, arr->arrayObj, idx);
+    jobject val = (*env)->CallStaticObjectMethod(env, arrayCls, getMid, arr->arrayObj, idx - 1);
     (*env)->DeleteLocalRef(env, arrayCls);
 
     if (!val) { lua_pushnil(L); return 1; }
@@ -1826,10 +1827,12 @@ static int java_array_newindex(lua_State* L) {
     JavaArray* arr = (JavaArray*)luaL_checkudata(L, 1, JAVAARRAY_META);
     int idx = (int)luaL_checkinteger(L, 2);
 
-    if (idx < 0 || idx >= arr->length) {
+    // 下标 1 基：有效范围 1 .. #arr
+    if (idx < 1 || idx > arr->length) {
         lua_pushfstring(L, "array index out of bounds: %d (size %d)", idx, arr->length);
         return lua_error(L);
     }
+    idx -= 1;   // 转到 Java 的 0 基下标
 
     jclass arrayCls = (*env)->FindClass(env, "java/lang/reflect/Array");
 

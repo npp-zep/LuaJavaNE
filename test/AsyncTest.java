@@ -62,7 +62,7 @@ public class AsyncTest extends BaseTest {
 
     @Test
     void asyncArrayResult() {
-        // split 返回 String[]，异步结果为对象 ID，经 java.getObject 取回后应为 Java.Array（0 基索引、# 长度）
+        // split 返回 String[]，异步结果为对象 ID，经 java.getObject 取回后应为 Java.Array（1 基索引、# 长度）
         L.doString("String = java.import('java.lang.String')");
         L.doString("s = String:new('a,b,c')");
         L.doString("id = java.promise()");
@@ -71,8 +71,8 @@ public class AsyncTest extends BaseTest {
         L.doString("arr = java.getObject(oid)");
         L.doString("function n() return #arr end; function e(i) return arr[i] end");
         assertEquals(3, ((Number) L.callFunction("n")).intValue());
-        assertEquals("a", L.callFunction("e", 0));
-        assertEquals("c", L.callFunction("e", 2));
+        assertEquals("a", L.callFunction("e", 1));
+        assertEquals("c", L.callFunction("e", 3));
     }
 
     @Test

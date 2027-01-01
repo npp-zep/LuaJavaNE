@@ -33,24 +33,24 @@ public class AllTests extends BaseTest {
         assertEquals(42, ((Number) L.callFunction("p")).intValue());
     }
     @Test void arrayOps() {
-        L.doString("arr = java.newArray('int',3); arr[0]=10; arr[1]=20; arr[2]=30; function alen() return #arr end");
+        L.doString("arr = java.newArray('int',3); arr[1]=10; arr[2]=20; arr[3]=30; function alen() return #arr end");
         assertEquals(3, ((Number) L.callFunction("alen")).intValue());
     }
     @Test void methodReturnedStringArrayBehavesLikeNewArray() {
-        // Java 方法返回的数组应与 java.newArray 行为一致：0 基索引、# 长度、元素读取/写入
+        // Java 方法返回的数组应与 java.newArray 行为一致：1 基索引、# 长度、元素读取/写入
         L.registerModule(new TestModule());
-        L.doString("arr = test_split('a b c'); function n() return #arr end; function e(i) return arr[i] end; function w() arr[1]='B'; return arr[1] end");
+        L.doString("arr = test_split('a b c'); function n() return #arr end; function e(i) return arr[i] end; function w() arr[2]='B'; return arr[2] end");
         assertEquals(3, ((Number) L.callFunction("n")).intValue());
-        assertEquals("a", L.callFunction("e", 0));
-        assertEquals("c", L.callFunction("e", 2));
+        assertEquals("a", L.callFunction("e", 1));
+        assertEquals("c", L.callFunction("e", 3));
         assertEquals("B", L.callFunction("w"));
     }
     @Test void methodReturnedIntArrayBehavesLikeNewArray() {
         L.registerModule(new TestModule());
-        L.doString("arr = test_squares(3); function n() return #arr end; function e(i) return arr[i] end; function w() arr[0]=99; return arr[0] end");
+        L.doString("arr = test_squares(3); function n() return #arr end; function e(i) return arr[i] end; function w() arr[1]=99; return arr[1] end");
         assertEquals(3, ((Number) L.callFunction("n")).intValue());
-        assertEquals(1, ((Number) L.callFunction("e", 0)).intValue());
-        assertEquals(9, ((Number) L.callFunction("e", 2)).intValue());
+        assertEquals(1, ((Number) L.callFunction("e", 1)).intValue());
+        assertEquals(9, ((Number) L.callFunction("e", 3)).intValue());
         assertEquals(99, ((Number) L.callFunction("w")).intValue());
     }
 
@@ -79,11 +79,11 @@ public class AllTests extends BaseTest {
         assertEquals("A", r4[1]);
     }
     @Test void javaToLuaArgArrayAndObject() {
-        // 数组作为 Java.Array userdata（0 基索引、# 长度），普通对象作为 Java 对象 userdata
+        // 数组作为 Java.Array userdata（1 基索引、# 长度），普通对象作为 Java 对象 userdata
         L.doString("function arrLen(a) return #a end; function arrGet(a, i) return a[i] end; function objLen(v) return v:length() end");
         int[] ia = {10, 20, 30};
         assertEquals(3, ((Number) L.callFunction("arrLen", ia)).intValue());
-        assertEquals(20, ((Number) L.callFunction("arrGet", ia, 1)).intValue());
+        assertEquals(20, ((Number) L.callFunction("arrGet", ia, 2)).intValue());
         assertEquals(4, ((Number) L.callFunction("objLen", new StringBuilder("abcd"))).intValue());
     }
     @Test void typeString() {
