@@ -116,25 +116,31 @@ public class TableBridgeTest extends BaseTest {
     void luaReadsJavaList() {
         L.registerModule(new TableBridgeTestModule());
         L.doString("l = tbt_makeList()");
-        L.doString("function lg() return l[1] .. l[2] .. l[3] end; function ll() return #l end");
+        // 下标 0 基，与 Java.Array 一致
+        L.doString("function lg() return l[0] .. l[1] .. l[2] end; function ll() return #l end");
         assertEquals("xyz", L.callFunction("lg"));
         assertEquals(3, ((Number) L.callFunction("ll")).intValue());
     }
 
     @Test
     void luaIteratesJavaList() {
-        // ipairs 遍历 Java List：停止条件为取 t[size+1] 返回 nil（越界不得抛异常）
+        // 0 基下标下 ipairs 会跳过第 0 个元素，遍历应使用数值 for 或 pairs；
+        // 越界读返回 nil（不得抛异常），这是 for 循环终止条件依赖的行为
         L.registerModule(new TableBridgeTestModule());
         L.doString("l = tbt_makeList()");
-        L.doString("function ljoin() local r='' for i,v in ipairs(l) do r=r..v end return r end");
+        L.doString("function ljoin() local r='' for i = 0, #l - 1 do r=r..l[i] end return r end");
         assertEquals("xyz", L.callFunction("ljoin"));
+        L.doString("function lkeys() local r='' for i,v in pairs(l) do r=r..i..v end return r end");
+        assertEquals("0x1y2z", L.callFunction("lkeys"));
+        L.doString("function lout() return l[3] end");
+        assertNull(L.callFunction("lout"));
     }
 
     @Test
     void luaWritesJavaList() {
         L.registerModule(new TableBridgeTestModule());
         L.doString("l = tbt_makeList()");
-        L.doString("function lw() l[2]='B'; return l[2] end");
+        L.doString("function lw() l[1]='B'; return l[1] end");
         assertEquals("B", L.callFunction("lw"));
     }
 }

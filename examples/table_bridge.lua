@@ -46,16 +46,20 @@ print("map.d =", m.d)
 print("\n--- 方向 B: Java List -> Lua (JavaTable 列表) ---")
 
 local l = TestBridge.makeList()
-print("list[1] =", l[1], " list[2] =", l[2], " list[3] =", l[3])
+print("list[0] =", l[0], " list[1] =", l[1], " list[2] =", l[2])
 print("list.size(#) =", #l)
 
 print("遍历 list:")
-for i, v in ipairs(l) do
-    print("  ", i, "=>", v)
+-- 列表下标 0 基（与 Java.Array 一致），因此用数值 for 或 pairs，而不是 ipairs
+for i = 0, #l - 1 do
+    print("  ", i, "=>", l[i])
+end
+for i, v in pairs(l) do
+    print("  pairs:", i, "=>", v)
 end
 
 -- Java List 可由 Lua 端惰性写回
-l[2] = "changed"
-print("list[2] 写回后 =", l[2])
+l[1] = "changed"
+print("list[1] 写回后 =", l[1])
 
 print("\n双向 table 互调测试完成")

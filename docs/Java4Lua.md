@@ -259,17 +259,17 @@ for k, v in pairs(m) do print(k, v) end -- 遍历
 m.d = 99                                -- 写回，Java 侧 Map 实时更新
 
 local l = TestBridge.makeList()         -- 返回 List
-print(l[1])                             -- 读取（下标从 1 开始）
-print(#l)                               -- 长度
-for i, v in ipairs(l) do print(i, v) end
-l[2] = "changed"                        -- 写回
-table.insert(l, "x")                    -- 追加（等价 List.add）
-l[#l + 1] = "y"                         -- 追加：l[#l+1] = v 等价 add
+print(l[0])                             -- 读取（下标从 0 开始，与 Java.Array 一致）
+print(#l)                               -- 长度（元素个数，等于最大下标 + 1）
+for i = 0, #l - 1 do print(i, l[i]) end  -- 遍历用数值 for 或 pairs
+for i, v in pairs(l) do print(i, v) end  -- pairs 的键同样是 0 基
+l[1] = "changed"                        -- 写回
+l[#l] = "y"                             -- 追加：l[#l] = v 等价 List.add
 ```
 
-写回规则：下标在 `1..#l` 内为**覆盖**（`List.set`），`#l + 1` 为**追加**（`List.add`）；写入 `#l + 1` 之外会明确报错 `list index out of bounds: N (size M)`。读取越界返回 `nil`（用于支撑 `#` 与 `ipairs` 终止）。
+写回规则：下标在 `0..#l - 1` 内为**覆盖**（`List.set`），`#l` 为**追加**（`List.add`）；写入 `#l` 之外会明确报错 `list index out of bounds: N (size M)`，非整数键写入报 `list index must be an integer`。读取越界（含负下标、非整数键）返回 `nil`。
 
-> 注意：`Java.Array`（`java.newArray`）索引从 **0** 开始（与 Java 一致）；而 `List` 是下标从 **1** 开始的语义容器（Lua 风格）。两者不同。
+> `Java.Array`、`Java.List` 代理以及 `calc` 数组的下标**统一都是 0 基**（与 Java 一致）：有效范围 `0 .. #x - 1`，`#x` 是元素个数。因此不要对它们用 `ipairs`（它从 1 开始、会跳过第 0 个元素）或 `table.insert`（它按 1 基语义写 `#l+1` 位置，会越界报错），请用 `for i = 0, #x - 1`、`pairs` 和 `l[#l] = v`。
 
 ### 8.3 table 内函数 & 可调用 Java 对象
 
@@ -284,8 +284,8 @@ end
 print(m.fib(10))                         -- 55
 
 local l = TestBridge.makeList()
-l[1] = function(a, b) return a * b end   -- 存进 Java List
-print(l[1](6, 7))                        -- 42
+l[0] = function(a, b) return a * b end   -- 存进 Java List（下标 0 基）
+print(l[0](6, 7))                        -- 42
 ```
 
 **Java 对象可直接调用（`__call`）**：`obj(args...)` 会调用其实例方法 `call(args...)`，例如 `java.util.function.Function` 风格的代理对象；对象没有 `call` 方法时明确报错 `method not found: call`。

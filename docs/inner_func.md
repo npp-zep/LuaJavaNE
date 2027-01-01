@@ -171,11 +171,11 @@ Java 对象在 C 层以 `jobject / jclass` 句柄表示，需配对释放：
 |------|------|
 | `check_java_table(L, idx)` | 校验栈值 `idx` 是 `Java.Table` userdata |
 | `java_table_size(env, obj)` | 调容器 `size()` |
-| `java_table_index(L)` | `t[k]`。List：1 基，越界返回 nil（支撑 `#`/`ipairs` 终止）；Map：调 `get(key)`。结果一律 `push_boxed_object`（嵌套容器自动再包 `Java.Table`） |
-| `java_table_newindex(L)` | `t[k]=v`。List：`1..len` 为覆盖（`set`），`len+1` 为追加（`add`），越界报 `list index out of bounds: N (size M)`；Map：`put(k,v)` |
-| `java_table_len(L)` | `#t` → `size()` |
-| `java_table_pairs(L)` | `pairs(t)`：返回 `(next 闭包, t, 0)`；next 闭包含 3 个 upvalue（1 基序号游标、键数、是否 List） |
-| `java_table_pairs_next(L)` | 泛型 for 的 next 闭包：依靠 upvalue 游标递推键值，**不依赖 control 参数**（control 可能是任意类型的键）；闭包实例在 for 循环内复用可安全增量；List 压 `(i, v)`，Map 压 `(k, v)` |
+| `java_table_index(L)` | `t[k]`。List：**0 基**，越界/非整数键返回 nil（供 `for i = 0, #t-1` 与 `pairs` 使用）；Map：调 `get(key)`。结果一律 `push_boxed_object`（嵌套容器自动再包 `Java.Table`） |
+| `java_table_newindex(L)` | 写回容器。List：整数下标 `0 .. #t-1` 走 `List.set`，`#t` 走 `List.add`（追加），超出报 `list index out of bounds`，非整数键报 `list index must be an integer`；Map：`put(key, val)` |
+| `java_table_len(L)` | `#t` → `size()`（元素个数 = 最大合法下标 + 1） |
+| `java_table_pairs(L)` | `pairs(t)`：返回 `(next 闭包, t, 0)`；next 闭包含 3 个 upvalue（序号游标、键数、是否 List） |
+| `java_table_pairs_next(L)` | 泛型 for 的 next 闭包：依靠 upvalue 游标递推键值，**不依赖 control 参数**（control 可能是任意类型的键）；闭包实例在 for 循环内复用可安全增量；List 压 `(i-1, v)`（键 0 基，与下标一致），Map 压 `(k, v)` |
 | `java_table_gc(L)` | 释放 `obj` 全局引用 |
 
 ### 1.9 库函数（`javalib[]` 目标）
@@ -379,7 +379,7 @@ Java 里 `return this` 的方法（`StringBuilder#append`、`Buffer#flip` 等）
 | 函数 | 说明 |
 |------|------|
 | `calc_array(L)` | `calc.array(n)`：分配柔性数组并清零；负大小报 `size must be non-negative` |
-| `calc_array_index(L)` / `calc_array_newindex(L)` | 读/写元素，1 基；越界报 `index out of range` |
+| `calc_array_index(L)` / `calc_array_newindex(L)` | 读/写元素，**0 基**（有效范围 `0 .. #arr-1`）；越界报 `array index out of bounds: N (size M)`，与 `Java.Array` 的报错形式一致 |
 | `calc_array_len(L)` | `#a` |
 | `calc_array_gc(L)` | 空操作（柔性数组随 userdata 自动回收） |
 

@@ -16,9 +16,10 @@ local REPS    = tonumber(os.getenv("CALC_BENCH_REPS")) or 7
 local THREADS = os.getenv("OMP_NUM_THREADS") or "default"
 
 -- 输入保持正数且有界：sqrt/pow/exp 都走正常路径
+-- 下标 0 基（比照 Java.Array / Java List）
 local a = calc.array(N)
 local b = calc.array(N)
-for i = 1, N do
+for i = 0, N - 1 do
     a[i] = 0.5 + (i % 1000) * 0.001
     b[i] = 1.0 + (i % 100) * 0.01
 end
