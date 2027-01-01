@@ -1,4 +1,4 @@
-#include <pthread.h>
+#include "../compat/lj_pthread.h"
 // native/lualib/lualibjava_internal.h — 内部共享声明
 #ifndef LUALIBJAVA_INTERNAL_H
 #define LUALIBJAVA_INTERNAL_H

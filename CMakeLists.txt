@@ -46,7 +46,12 @@ target_include_directories(lua PUBLIC "${LUA_DIR}")
 set_target_properties(lua PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # ===== 关键修改：启用动态库加载 =====
-target_compile_definitions(lua PRIVATE LUA_USE_DLOPEN)
+if(WIN32)
+    # Windows 没有 dlfcn.h：Lua 走 LUA_USE_WINDOWS，package.loadlib 由 LoadLibraryA 实现
+    target_compile_definitions(lua PRIVATE LUA_USE_WINDOWS)
+else()
+    target_compile_definitions(lua PRIVATE LUA_USE_DLOPEN)
+endif()
 
 if(UNIX)
     target_link_libraries(lua PUBLIC m dl)
@@ -54,6 +59,12 @@ endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_compile_definitions(lua PRIVATE LUA_USE_LINUX)
+endif()
+
+if(MSVC)
+    # Lua 源码里的 strncpy 等会触发 C4996，且源码按 UTF-8 保存
+    target_compile_definitions(lua PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(lua PRIVATE /utf-8)
 endif()
 
 # ========== 2. 查找 JNI（不强制 AWT） ==========
@@ -149,6 +160,7 @@ if(NOT _JNI_INCLUDE_DIRS OR NOT _JNI_JVM_LIBRARY)
                     "${_home}/jre/lib/server/libjvm.so"
                     "${_home}/jre/lib/server/libjvm.dylib"
                     "${_home}/lib/client/libjvm.so"
+                    "${_home}/lib/jvm.lib"
                     "${_home}/bin/server/jvm.dll")
                 if(EXISTS "${_lib}")
                     set(_JNI_JVM_LIBRARY "${_lib}")
@@ -185,6 +197,13 @@ message(STATUS "JNI jvm library: ${JNI_LIBRARIES}")
 # 说明：calc 批量数学函数使用 Sleef 的 d4 向量 API（Sleef_xxxd4_u10/u35avx2），
 # 一次处理 4 个 double；仅在 x86+AVX2 下启用向量路径，其余情况回退标量/libm。
 option(LUAJAVA_ENABLE_SLEEF "Enable Sleef AVX2 vector math in calc (falls back to libm)" ON)
+
+if(MSVC AND LUAJAVA_ENABLE_SLEEF)
+    # 仓库自带的 sleef 头使用 GNU 扩展（__attribute__ / __builtin_*），MSVC 无法解析；
+    # 此时 calc 自动回退 libm（标量），结果一致、只是没有向量加速。
+    message(STATUS "Sleef disabled on MSVC (vendored headers require GNU extensions)")
+    set(LUAJAVA_ENABLE_SLEEF OFF)
+endif()
 
 set(NATIVE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/native")
 set(SLEEF_DIR "${NATIVE_DIR}/libs/sleef")
@@ -282,7 +301,11 @@ if(USE_SLEEF)
     endif()
 endif()
 
-target_link_libraries(luajava PRIVATE lua ${JNI_LIBRARIES} dl)
+if(WIN32)
+    target_link_libraries(luajava PRIVATE lua ${JNI_LIBRARIES})
+else()
+    target_link_libraries(luajava PRIVATE lua ${JNI_LIBRARIES} dl)
+endif()
 
 if(USE_OPENMP)
     target_compile_definitions(luajava PRIVATE CALC_USE_OPENMP)
@@ -307,7 +330,15 @@ set_target_properties(luajava PROPERTIES
 set_target_properties(luajava PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # ========== 8. 编译选项 ==========
-if(CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_C_COMPILER_ID STREQUAL "Clang")
+if(MSVC)
+    # /utf-8：源码与注释为 UTF-8，避免 MSVC 按本地代码页解析（C4819）
+    target_compile_options(luajava PRIVATE /O2 /W3 /utf-8)
+    target_compile_definitions(luajava PRIVATE _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_DEPRECATE)
+    # calc 的手写 SIMD 四则运算使用 AVX2 intrinsics，需要 /arch:AVX2
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
+        target_compile_options(luajava PRIVATE /arch:AVX2)
+    endif()
+elseif(CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_C_COMPILER_ID STREQUAL "Clang")
     target_compile_options(luajava PRIVATE -O3)
     # 手工 SIMD 四则运算路径依赖目标架构指令集，与 Sleef 是否启用无关
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")

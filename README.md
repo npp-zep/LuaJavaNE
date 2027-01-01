@@ -85,6 +85,29 @@ make ninja    # 需要安装 ninja-build
 make test
 ~~~
 
+### Windows（MSVC）构建
+
+在 **x64 Native Tools Command Prompt for VS 2022**（或已加载 `vcvars64.bat` 的终端）里执行：
+
+~~~bat
+cmake -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release
+~~~
+
+产物是 `build\Release\luajava.dll`。Java 侧会自动在 `build`、`build\Release`、`build\Debug` 等目录查找，也可以显式指定：
+
+~~~bat
+java -Dluajava.library.path=build\Release\luajava.dll ^
+     -cp ".;luajava.jar;lib\jline.jar;out" com.luajava.LuaJMain examples\calc.lua
+~~~
+
+说明：
+
+- 互斥锁在 Windows 上用 `CRITICAL_SECTION` 实现（`native/compat/lj_pthread.h`），语义与 POSIX 的递归 mutex 一致，异步回调/`java.yield` 行为不变。
+- `package.loadlib` 在 Windows 下走 `LUA_USE_WINDOWS`（`LoadLibraryA`），无需 `dlfcn`。
+- **Sleef 在 MSVC 下会自动关闭**（仓库自带的 Sleef 头使用 `__attribute__` / `__builtin_*` 等 GNU 扩展），`calc` 的批量运算回退到 libm 标量实现，结果一致；OpenMP 用 MSVC 的 `/openmp`，可通过 `-DLUAJAVA_ENABLE_OPENMP=OFF` 关闭。
+- `calc` 的手写 SIMD 四则运算在 x64 下用 `/arch:AVX2` 编译，与 GCC 的 `-mavx2` 对应。
+
 ### 下载 Release
 
 每个 Release 按平台与特性变体提供 9 个 tar.gz 包，例如 `luajavane-2.6.0-Linux-aarch64.tar.gz`（full）、`-sleef.tar.gz`（仅 Sleef）、`-omp.tar.gz`（仅 OpenMP），平台为 Linux x86_64 / Linux aarch64 / macOS arm64。解压后直接用包内脚本启动：
@@ -737,6 +760,7 @@ make info           # 打印项目与工具链信息
 
 - Termux/Android 环境下线程数上限约 200（受系统限制）。
 - OpenMP、Sleef 为可选依赖，缺失时自动回退到串行/标量实现，性能下降但功能不变。
+- Windows 走 CMake + MSVC 构建（见「Windows（MSVC）构建」），互斥锁用 `CRITICAL_SECTION` 实现，`package.loadlib` 走 `LoadLibraryA`；Sleef 在 MSVC 下自动关闭，`calc` 批量运算回退 libm（结果一致，仅少了向量加速）。Windows 上 `make` / `luaj.sh` 不可用，用 README 里的 `cmake` 与 `java -cp` 命令。
 - 项目绑定 Lua 5.4.x；升级 Lua 需整体替换 `lua/lua-5.x` 目录（Lua 源码零改动）。
 
 ---

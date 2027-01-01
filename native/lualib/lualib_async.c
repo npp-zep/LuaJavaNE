@@ -4,7 +4,7 @@
 #include "lualibjava_internal.h"
 #include "utf8_utils.h"
 #include <jni.h>
-#include <pthread.h>
+#include "../compat/lj_pthread.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,7 +14,8 @@
 extern JavaVM* g_jvm;
 extern int new_java_object_ud(lua_State* L, jobject obj);
 
-pthread_mutex_t promise_mutex = PTHREAD_MUTEX_INITIALIZER;
+// Windows 的 CRITICAL_SECTION 不能静态初始化，由 JNI_OnLoad 补 init
+pthread_mutex_t promise_mutex = LJ_MUTEX_STATIC;
 
 // ========== 共享解析器：把序列化结果串按前缀压入栈 ==========
 // 返回压入栈的值的个数；供 checkPromise 与回调派发共用，保证结果语义一致

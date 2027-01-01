@@ -15,8 +15,7 @@ extern void java_promise_cleanup_state(lua_State* L);
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
-#include <pthread.h>
-
+#include "../compat/lj_pthread.h"
 #include "../jni_compat.h"
 
 
@@ -99,6 +98,12 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
     pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
     pthread_mutex_init(&lua_mutex, &attr);
     pthread_mutexattr_destroy(&attr);
+
+#if LJ_MUTEX_NEEDS_INIT
+    // Windows 的 CRITICAL_SECTION 不支持静态初始化，这里补上 promise_mutex
+    extern pthread_mutex_t promise_mutex;
+    pthread_mutex_init(&promise_mutex, NULL);
+#endif
     
     return JNI_VERSION_1_6;
 }

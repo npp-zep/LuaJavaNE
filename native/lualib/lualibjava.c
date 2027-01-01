@@ -4,7 +4,7 @@
 #include "lauxlib.h"
 #include "lualib.h"
 #include "utf8_utils.h"
-#include <pthread.h>
+#include "../compat/lj_pthread.h"
 #include <jni.h>
 #include <string.h>
 #include <stdlib.h>
@@ -3022,6 +3022,10 @@ static int java_yield(lua_State* L) {
     long ms = (long)luaL_optinteger(L, 1, 10);
     if (ms < 0) ms = 0;
     pthread_mutex_unlock(&lua_mutex);
+#if defined(_WIN32)
+    // Windows 下用 Sleep：没有 EINTR，休眠不会被回调打断
+    if (ms > 0) Sleep((DWORD)ms);
+#else
     struct timespec req, rem;
     req.tv_sec = ms / 1000;
     req.tv_nsec = (ms % 1000) * 1000000L;
@@ -3029,6 +3033,7 @@ static int java_yield(lua_State* L) {
         if (errno == EINTR) { req = rem; continue; }
         break;
     }
+#endif
     pthread_mutex_lock(&lua_mutex);
     return 0;
 }

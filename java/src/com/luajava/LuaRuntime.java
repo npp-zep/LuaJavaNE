@@ -42,19 +42,25 @@ public class LuaRuntime implements AutoCloseable {
             // 继续尝试
         }
         
-        // 4. 在当前目录和 build 目录查找（支持 .so 和 .dylib）
+        // 4. 在当前目录和 build 目录查找（支持 .so / .dylib / .dll）
         String cwd = System.getProperty("user.dir");
         String osName = System.getProperty("os.name").toLowerCase();
-        String libExt = osName.contains("mac") ? "dylib" : "so";
-        
+        String libExt = osName.contains("win") ? "dll"
+                      : (osName.contains("mac") ? "dylib" : "so");
+
         String[] searchPaths = {
             cwd + "/build/luajava." + libExt,
             cwd + "/luajava." + libExt,
             cwd + "/libluajava." + libExt,
+            // MSVC 多配置生成器把产物放在 build/Release 或 build/Debug
+            cwd + "/build/Release/luajava." + libExt,
+            cwd + "/build/Debug/luajava." + libExt,
             cwd + "/build/luajava.so",
             cwd + "/luajava.so",
             cwd + "/build/luajava.dylib",
-            cwd + "/luajava.dylib"
+            cwd + "/luajava.dylib",
+            cwd + "/build/luajava.dll",
+            cwd + "/luajava.dll"
         };
         
         for (String path : searchPaths) {

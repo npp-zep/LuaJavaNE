@@ -5,6 +5,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stddef.h>
 #include <time.h>
 #include <stdint.h>
 
@@ -279,10 +280,16 @@ static double xoshiro_double(void) {
 
 typedef struct {
     int len;
+#if defined(_MSC_VER)
+    /* MSVC 不支持 C99 柔性数组成员，用 1 元素数组占位（分配仍按 offsetof 计算） */
+    double data[1];
+#else
     double data[];
+#endif
 } CalcArray;
 
-#define CALC_ARRAY_SIZE(n) (sizeof(CalcArray) + (n) * sizeof(double))
+/* 用 offsetof 而不是 sizeof：MSVC 的占位元素不会造成额外浪费 */
+#define CALC_ARRAY_SIZE(n) (offsetof(CalcArray, data) + (size_t)(n) * sizeof(double))
 
 static int calc_array(lua_State *L) {
     int n = (int)luaL_checkinteger(L, 1);
